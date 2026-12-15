@@ -1,10 +1,67 @@
 #include "AudioEngine.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
+#include <limits>
 
 #include "core/AudioGraph.h"
 #include "core/SampleplaySynth.h"
+
+namespace {
+// Cutoff and resonance are nonnegative floats. Use their sign bits for
+// the two mode bits so the entire UI update is one lock-free atomic store.
+static_assert(std::numeric_limits<float>::is_iec559);
+constexpr std::uint32_t kFilterMagnitude = 0x7fffffffu;
+constexpr auto kFilterSignBit = 31u;
+}  // namespace
+
+void AudioEngine::FilterControl::publish(const int mode, const double cutoffHz,
+                                         const float q) noexcept
+{
+    const auto filterMode = static_cast<std::uint32_t>(juce::jlimit(0, 2, mode));
+    const auto maxFloat = static_cast<double>(std::numeric_limits<float>::max());
+    const auto boundedCutoff = std::min(maxFloat, std::max(0.0, cutoffHz));
+    const auto cutoff = std::bit_cast<std::uint32_t>(
+        static_cast<float>(boundedCutoff)) & kFilterMagnitude;
+    const auto resonance = std::bit_cast<std::uint32_t>(
+        juce::jlimit(0.1F, 15.0F, q)) & kFilterMagnitude;
+    const auto lo = cutoff | ((filterMode & 1u) << kFilterSignBit);
+    const auto hi = resonance | ((filterMode >> 1u) << kFilterSignBit);
+    requested.store((static_cast<std::uint64_t>(hi) << 32u) | lo,
+                    std::memory_order_relaxed);
+}
+
+bool AudioEngine::FilterControl::apply(const double sampleRate,
+                                       DspFilter& left, DspFilter* right)
+{
+    const auto next = requested.load(std::memory_order_relaxed);
+    const auto lo = static_cast<std::uint32_t>(next);
+    const auto hi = static_cast<std::uint32_t>(next >> 32u);
+    const auto mode = (lo >> kFilterSignBit) | ((hi >> kFilterSignBit) << 1u);
+    const auto cutoff = std::bit_cast<float>(lo & kFilterMagnitude);
+    if (next != applied && cutoff > 0.0F) {
+        const auto nyquist = static_cast<float>(0.5 * sampleRate);
+        const auto hz = cutoff < nyquist ? cutoff : 0.99F * nyquist;
+        const auto q = std::bit_cast<float>(hi & kFilterMagnitude);
+        using Type = juce::dsp::StateVariableTPTFilterType;
+        const auto type = mode == 0 ? Type::lowpass
+                                    : mode == 1 ? Type::bandpass : Type::highpass;
+        const auto setControls = [=](DspFilter& filter) {
+            filter.setType(type);
+            filter.setCutoffFrequency(hz);
+            filter.setResonance(q);
+        };
+        setControls(left);
+        if (right != nullptr) {
+            setControls(*right);
+        }
+    }
+    applied = next;
+    // Keep the existing per-voice mode gate and stereo bus cutoff gate.
+    // Bypassing a filter does not reset its history.
+    return right == nullptr ? mode != 0 : cutoff > 0.0F;
+}
 
 AudioEngine::AudioEngine()
 {
@@ -98,6 +155,18 @@ void AudioEngine::audioDeviceAboutToStart(juce::AudioIODevice* device)
         device != nullptr ? std::max(0, device->getCurrentBufferSizeSamples()) : 0);
     sampleplayLeft_.resize(blockSize);
     sampleplayRight_.resize(blockSize);
+
+    const juce::dsp::ProcessSpec filterSpec{
+        sampleRate_, static_cast<juce::uint32>(blockSize), 1};
+    for (int v = 0; v < kMaxVoices; ++v) {
+        filters_[v].prepare(filterSpec);
+        voices_[v].filter.applied = 0;
+    }
+    for (auto& bus : busFilters_) {
+        bus.filterL.prepare(filterSpec);
+        bus.filterR.prepare(filterSpec);
+        bus.control.applied = 0;
+    }
 
     visualVoices_.setSampleRate(sampleRate_);
     visualVoices_.reset();
@@ -197,6 +266,19 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
 
     const int voiceCount =
         std::min(numVoices_.load(std::memory_order_relaxed), kMaxVoices);
+
+    // Adopt the latest coherent controls once per block. The UI never
+    // touches live filters and identical updates do not rebuild coefficients.
+    bool voiceFilterOn[kMaxVoices]{};
+    for (int v = 0; v < voiceCount; ++v) {
+        voiceFilterOn[v] = voices_[v].filter.apply(sampleRate_, filters_[v]);
+    }
+    auto& spBus = busFilters_[kBusFilterSampleplay];
+    auto& loopBus = busFilters_[kBusFilterLoop];
+    const bool sampleplayFilterOn =
+        spBus.control.apply(sampleRate_, spBus.filterL, &spBus.filterR);
+    const bool loopFilterOn =
+        loopBus.control.apply(sampleRate_, loopBus.filterL, &loopBus.filterR);
 
     // Pull active Sampleplay voices into the prepared scratch buffers.
     std::fill(sampleplayLeft_.begin(),
@@ -509,10 +591,6 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
         // Sampleplay → X can display the original SoundFont
         // waveform while radials aguas abajo reflejan la señal ya
         // procesada.
-        auto& spBus =
-            busFilters_[kBusFilterSampleplay];
-        const double spCutoff =
-            spBus.cutoffHz.load(std::memory_order_relaxed);
         const std::size_t spIdx =
             static_cast<std::size_t>(sample);
         const float rawSampleplayL =
@@ -522,7 +600,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
 
         float filteredSampleplayL = rawSampleplayL;
         float filteredSampleplayR = rawSampleplayR;
-        if (spCutoff > 0.0) {
+        if (sampleplayFilterOn) {
             filteredSampleplayL =
                 spBus.filterL.processSample(0, rawSampleplayL);
             filteredSampleplayR =
@@ -597,9 +675,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                 // Apply optional per-voice filter via JUCE's
                 // StateVariableTPTFilter for better stability.
                 float s = raw;
-                const int mode =
-                    voices_[v].filterMode.load(std::memory_order_relaxed);
-                if (mode != 0) {
+                if (voiceFilterOn[v]) {
                     s = filters_[v].processSample(0, raw);
                 }
 
@@ -1369,12 +1445,9 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
             // Loop bus filter so that Loop → Filter connections in
             // the Scene can shape loop audio without affecting other
             // paths.
-            auto& loopBus = busFilters_[kBusFilterLoop];
-            const double loopCutoff =
-                loopBus.cutoffHz.load(std::memory_order_relaxed);
             float loopFilteredL = loopMixedL;
             float loopFilteredR = loopMixedR;
-            if (loopCutoff > 0.0) {
+            if (loopFilterOn) {
                 loopFilteredL =
                     loopBus.filterL.processSample(0, loopFilteredL);
                 loopFilteredR =
@@ -1879,12 +1952,9 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
             // Loop bus filter so that Loop → Filter connections
             // affect loop audio even in scenes without active
             // generators.
-            auto& loopBus = busFilters_[kBusFilterLoop];
-            const double loopCutoff =
-                loopBus.cutoffHz.load(std::memory_order_relaxed);
             float loopFilteredL = loopMixedL;
             float loopFilteredR = loopMixedR;
-            if (loopCutoff > 0.0) {
+            if (loopFilterOn) {
                 loopFilteredL =
                     loopBus.filterL.processSample(0, loopFilteredL);
                 loopFilteredR =
@@ -2580,63 +2650,7 @@ void AudioEngine::setBusFilter(const int busIndex, const int mode,
         return;
     }
 
-    auto& bus = busFilters_[busIndex];
-
-    // FilterModule modes are defined as:
-    // 0 = low-pass, 1 = band-pass, 2 = high-pass. We mirror this
-    // mapping directly on the audio side so that UI mode ids can be
-    // passed through unchanged. Mode is not used as an explicit
-    // bypass flag here; instead, a cutoff <= 0 disables processing.
-    const int clampedMode = juce::jlimit(0, 2, mode);
-
-    // Resonance must be strictly > 0 for the JUCE filter; clamp to
-    // a musically useful range as with per-voice filters.
-    const float qClamped = juce::jlimit(0.1F, 15.0F, q);
-
-    const double sr = sampleRate_ > 0.0 ? sampleRate_ : 44100.0;
-    const double nyquist = 0.5 * sr;
-    double fc = cutoffHz;
-    if (fc <= 0.0) {
-        fc = 0.0;
-    }
-    if (fc >= nyquist) {
-        fc = nyquist * 0.99;
-    }
-
-    bus.mode.store(clampedMode, std::memory_order_relaxed);
-    bus.cutoffHz.store(fc, std::memory_order_relaxed);
-    bus.q.store(qClamped, std::memory_order_relaxed);
-
-    // If the cutoff is invalid or zero, leave the filter effectively
-    // bypassed. We avoid resetting here to preserve continuity when
-    // parameters are toggled.
-    if (fc <= 0.0) {
-        return;
-    }
-
-    using FilterType = juce::dsp::StateVariableTPTFilterType;
-
-    switch (clampedMode) {
-        case 0:  // Low-pass
-            bus.filterL.setType(FilterType::lowpass);
-            bus.filterR.setType(FilterType::lowpass);
-            break;
-        case 1:  // Band-pass
-            bus.filterL.setType(FilterType::bandpass);
-            bus.filterR.setType(FilterType::bandpass);
-            break;
-        case 2:  // High-pass
-            bus.filterL.setType(FilterType::highpass);
-            bus.filterR.setType(FilterType::highpass);
-            break;
-        default:
-            return;
-    }
-
-    bus.filterL.setCutoffFrequency(static_cast<float>(fc));
-    bus.filterR.setCutoffFrequency(static_cast<float>(fc));
-    bus.filterL.setResonance(qClamped);
-    bus.filterR.setResonance(qClamped);
+    busFilters_[busIndex].control.publish(mode, cutoffHz, q);
 }
 
 void AudioEngine::setVoiceEnvelope(const int index,
@@ -2729,59 +2743,7 @@ void AudioEngine::setVoiceFilter(const int index, const int mode,
         return;
     }
 
-    // FilterModule modes are defined as 0 = low-pass, 1 = band-pass,
-    // 2 = high-pass. Mirror this mapping directly for per-voice
-    // filters so that UI mode ids can be forwarded unchanged. As
-    // with bus filters, bypass is handled via cutoff <= 0 rather
-    // than a dedicated mode value.
-    const int clampedMode = juce::jlimit(0, 2, mode);
-
-    // Resonance must be strictly > 0 for the JUCE filter; clamp
-    // to a musically useful range to prevent extreme peaks and
-    // audio amplification when switching filter modes.
-    const float qClamped = juce::jlimit(0.1F, 15.0F, q);
-
-    const double sr = sampleRate_ > 0.0 ? sampleRate_ : 44100.0;
-    const double nyquist = 0.5 * sr;
-    double fc = cutoffHz;
-    if (fc <= 0.0) {
-        fc = 0.0;
-    }
-    if (fc >= nyquist) {
-        // JUCE requires cutoff < Nyquist, not <=.
-        fc = nyquist * 0.99;
-    }
-
-    voices_[index].filterMode.store(clampedMode, std::memory_order_relaxed);
-    voices_[index].filterCutoffHz.store(fc, std::memory_order_relaxed);
-    voices_[index].filterQ.store(qClamped, std::memory_order_relaxed);
-
-    // If the cutoff is invalid or zero, leave the filter effectively
-    // bypassed. We avoid resetting here to preserve continuity when
-    // parameters are toggled.
-    if (fc <= 0.0) {
-        return;
-    }
-
-    switch (clampedMode) {
-        case 0: // Low-pass
-            filters_[index].setType(
-                juce::dsp::StateVariableTPTFilterType::lowpass);
-            break;
-        case 1: // Band-pass
-            filters_[index].setType(
-                juce::dsp::StateVariableTPTFilterType::bandpass);
-            break;
-        case 2: // High-pass
-            filters_[index].setType(
-                juce::dsp::StateVariableTPTFilterType::highpass);
-            break;
-        default:
-            return;
-    }
-
-    filters_[index].setCutoffFrequency(static_cast<float>(fc));
-    filters_[index].setResonance(qClamped);
+    voices_[index].filter.publish(mode, cutoffHz, q);
 }
 
 void AudioEngine::getVoiceWaveformSnapshot(const int voiceIndex,

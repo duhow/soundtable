@@ -353,6 +353,19 @@ public:
     }
 
 private:
+    using DspFilter = juce::dsp::StateVariableTPTFilter<float>;
+
+    struct FilterControl {
+        static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
+
+        void publish(int mode, double cutoffHz, float q) noexcept;
+        [[nodiscard]] bool apply(double sampleRate, DspFilter& left,
+                                 DspFilter* right = nullptr);
+
+        std::atomic<std::uint64_t> requested{0};
+        std::uint64_t applied{0};  // Device preparation and render thread only.
+    };
+
     juce::AudioDeviceManager deviceManager_;
 
     // Guards the one-time shutdown path so that both an explicit
@@ -415,12 +428,7 @@ private:
         // 3 = noise. The audio callback interprets these indices per
         // voice to generate different oscillator shapes.
         std::atomic<int> waveform{0};
-        // Filter parameters controlled from the Scene. Mode is an
-        // integer selector (0 = bypass, 1 = low-pass, 2 = band-pass,
-        // 3 = high-pass).
-        std::atomic<int> filterMode{0};
-        std::atomic<double> filterCutoffHz{0.0};
-        std::atomic<float> filterQ{0.7071F};
+        FilterControl filter;
         // Envelope times configured from the Scene/UI. Units are
         // milliseconds as loaded from the Reactable .rtp envelope
         // attributes. The audio thread converts them to seconds and
@@ -468,7 +476,7 @@ private:
 
     // Per-voice state-variable filters implemented using JUCE's DSP
     // module for improved stability and sound quality.
-    juce::dsp::StateVariableTPTFilter<float> filters_[kMaxVoices]{};
+    DspFilter filters_[kMaxVoices]{};
 
     // Global Delay / Reverb FX bus state. A single instance is
     // applied to the final stereo mix when a DelayModule tangible is
@@ -564,11 +572,9 @@ private:
     static constexpr int kNumBusFilters = 2;
 
     struct BusFilterState {
-        std::atomic<int> mode{0};
-        std::atomic<double> cutoffHz{0.0};
-        std::atomic<float> q{0.7071F};
-        juce::dsp::StateVariableTPTFilter<float> filterL{};
-        juce::dsp::StateVariableTPTFilter<float> filterR{};
+        FilterControl control;
+        DspFilter filterL{};
+        DspFilter filterR{};
     };
 
     BusFilterState busFilters_[kNumBusFilters]{};
