@@ -24,9 +24,6 @@ AudioEngine::AudioEngine()
         if (audioError.containsIgnoreCase("no channels")) {
             noOutputChannels_ = true;
         }
-    } else {
-        deviceManager_.addAudioCallback(this);
-        juce::Logger::writeToLog("[soundtable-core] Audio engine initialised.");
     }
 
     // Prepare SampleplaySynth instance; the actual SoundFont and
@@ -62,6 +59,12 @@ AudioEngine::AudioEngine()
     // sample decoding (WAV/FLAC/Ogg/Opus, depending on JUCE
     // configuration).
     loopFormatManager_.registerBasicFormats();
+
+    // Registration can start rendering immediately.
+    if (audioError.isEmpty()) {
+        deviceManager_.addAudioCallback(this);
+        juce::Logger::writeToLog("[soundtable-core] Audio engine initialised.");
+    }
 }
 
 AudioEngine::~AudioEngine()
@@ -89,6 +92,12 @@ void AudioEngine::audioDeviceAboutToStart(juce::AudioIODevice* device)
     const double sr =
         (device != nullptr) ? device->getCurrentSampleRate() : 44100.0;
     sampleRate_ = sr > 0.0 ? sr : 44100.0;
+
+    // The device manager splits larger blocks to this size before dispatch.
+    const auto blockSize = static_cast<std::size_t>(
+        device != nullptr ? std::max(0, device->getCurrentBufferSizeSamples()) : 0);
+    sampleplayLeft_.resize(blockSize);
+    sampleplayRight_.resize(blockSize);
 
     visualVoices_.setSampleRate(sampleRate_);
     visualVoices_.reset();
@@ -130,11 +139,15 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
 {
     juce::ignoreUnused(inputChannelData, numInputChannels, context);
 
-    // If the device has not been started properly yet, clear the
-    // outputs and bail out early. This protects against divide-by-
-    // zero when computing time deltas and keeps the engine quiet
-    // while the device is being reconfigured.
-    if (sampleRate_ <= 0.0) {
+    if (numSamples <= 0) {
+        return;
+    }
+
+    // Silence unprepared or unexpectedly oversized blocks rather than
+    // allocating on the render thread.
+    const auto blockSize = static_cast<std::size_t>(numSamples);
+    if (sampleRate_ <= 0.0 || blockSize > sampleplayLeft_.size() ||
+        blockSize > sampleplayRight_.size()) {
         for (int channel = 0; channel < numOutputChannels; ++channel) {
             if (auto* buffer = outputChannelData[channel]) {
                 std::fill(buffer, buffer + numSamples, 0.0F);
@@ -185,16 +198,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
     const int voiceCount =
         std::min(numVoices_.load(std::memory_order_relaxed), kMaxVoices);
 
-    // Pull any active Sampleplay voices from the FluidSynth-backed
-    // synthesiser into scratch buffers. If the buffers are smaller
-    // than the current block, grow them on the fly.
-    if (static_cast<int>(sampleplayLeft_.size()) < numSamples) {
-        sampleplayLeft_.resize(static_cast<std::size_t>(numSamples), 0.0F);
-    }
-    if (static_cast<int>(sampleplayRight_.size()) < numSamples) {
-        sampleplayRight_.resize(static_cast<std::size_t>(numSamples), 0.0F);
-    }
-
+    // Pull active Sampleplay voices into the prepared scratch buffers.
     std::fill(sampleplayLeft_.begin(),
               sampleplayLeft_.begin() + numSamples, 0.0F);
     std::fill(sampleplayRight_.begin(),
@@ -218,37 +222,8 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
         }
     }
 
-    // Take a snapshot of the current loop modules so that the audio
-    // thread can iterate safely without holding a lock while the UI
-    // thread potentially updates the map. If no snapshot exists yet
-    // fall back to the mutable map directly.
-    std::shared_ptr<std::unordered_map<std::string, LoopInstance>>
-        loopSnapshot;
-    {
-        loopSnapshot = loopModulesSnapshot_;
-        if (loopSnapshot == nullptr) {
-            // This is only expected during startup before any loop
-            // modules are configured. Using the mutable map here is
-            // acceptable as it is typically empty and avoids an
-            // extra allocation.
-            loopSnapshot = std::make_shared<
-                std::unordered_map<std::string, LoopInstance>>(
-                loopModules_);
-        }
-    }
-
-    static bool loggedLoopSnapshotOnce = false;
-    if (!loggedLoopSnapshotOnce && loopSnapshot && !loopSnapshot->empty()) {
-        loggedLoopSnapshotOnce = true;
-        juce::String msg("[soundtable-core] Loop: snapshot contains ");
-        msg += juce::String(static_cast<int>(loopSnapshot->size()));
-        msg += " instances:";
-        for (const auto& pair : *loopSnapshot) {
-            msg += " ";
-            msg += juce::String(pair.first);
-        }
-        juce::Logger::writeToLog(msg);
-    }
+    // No published snapshot means no decoded loops are ready to render.
+    const auto loopSnapshot = loopModulesSnapshot_;
 
     // Use the audio-driven transport position (already updated at the
     // start of this callback) for Loop alignment so that Loop
@@ -1110,8 +1085,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
 
                     if (instance.readPositions.size() !=
                         instance.slots.size()) {
-                        instance.readPositions.assign(
-                            instance.slots.size(), 0.0);
+                        continue;
                     }
 
                     const double sr = sampleRate_ > 0.0 ? sampleRate_
@@ -1630,8 +1604,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
 
                     if (instance.readPositions.size() !=
                         instance.slots.size()) {
-                        instance.readPositions.assign(
-                            instance.slots.size(), 0.0);
+                        continue;
                     }
 
                     const double sr = sampleRate_ > 0.0 ? sampleRate_
