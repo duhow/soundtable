@@ -246,6 +246,8 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
     transportBeatsAudio_.store(transportBeatsInternal_,
                                std::memory_order_relaxed);
 
+    auto* loopSnapshot = renderLoops_.adoptLatest(transferLoopPlayback);
+
     const bool hadPendingOutput =
         hasPendingOutput_.load(std::memory_order_relaxed);
     const bool shouldProcess =
@@ -304,9 +306,6 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
         }
     }
 
-    // No published snapshot means no decoded loops are ready to render.
-    const auto loopSnapshot = loopModulesSnapshot_;
-
     // Use the audio-driven transport position (already updated at the
     // start of this callback) for Loop alignment so that Loop
     // playback stays in phase with the same master clock used by
@@ -314,8 +313,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
     const double loopBeats = transportBeatsInternal_;
 
     // Current global BPM used for tempo-synchronised Loop playback.
-    const double bpm = static_cast<double>(
-        loopGlobalBpm_.load(std::memory_order_relaxed));
+    const double bpm = bpmForTransport;
 
     bool blockHasNonZeroOutput = false;
 
@@ -1098,9 +1096,8 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
             float loopReverbSumR = 0.0F;
 
             // Mix Loop modules: sum the currently selected slot for
-            // each instance. Playback phase for all slots advances
-            // regardless of gain so that muting connections to the
-            // master does not pause the loops. When the selected slot
+            // each instance. The selected slot advances regardless of
+            // gain, so muting does not pause the loop. When the slot
             // changes, its playback position is realigned from the
             // global loop beat counter so that switching samples keeps
             // them phase-locked to the transport. The per-instance
@@ -1109,21 +1106,20 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
             if (loopSnapshot && !loopSnapshot->empty()) {
                 for (auto& pair : *loopSnapshot) {
                     const std::string& loopModuleId = pair.first;
-                    auto& instance = pair.second;
-                    const int slotIndex = instance.selectedIndex.load(
-                        std::memory_order_relaxed);
-                    const float loopGainTarget = instance.gain.load(
-                        std::memory_order_relaxed);
+                    auto& instance = pair.second.playback;
+                    const auto& config = pair.second.config;
+                    const int slotIndex = config.params.selectedIndex;
+                    const float loopGainTarget = config.params.gain;
                     const bool matchesDelayLoop =
                         loopMatchesDelay(loopModuleId);
                     const bool matchesReverbLoop =
                         loopMatchesReverb(loopModuleId);
 
-                    const int wfIndex = instance.visualWaveformIndex;
+                    const int wfIndex = config.params.visualWaveformIndex;
 
                     if (slotIndex < 0 ||
                         slotIndex >= static_cast<int>(
-                                         instance.slots.size())) {
+                                         config.slots.size())) {
                         // Selected slot is out of range: expose
                         // silence in the visual voice so that the
                         // Loop radial and connection waveforms go
@@ -1141,7 +1137,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                         continue;
                     }
 
-                    auto& slot = instance.slots[static_cast<std::size_t>(
+                    const auto& slot = config.slots[static_cast<std::size_t>(
                         slotIndex)];
                     const auto& buffer = slot.buffer;
                     if (buffer == nullptr ||
@@ -1156,11 +1152,6 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                                                        &zero, 1);
                         }
                         instance.lastSelectedIndexForPlayback = -1;
-                        continue;
-                    }
-
-                    if (instance.readPositions.size() !=
-                        instance.slots.size()) {
                         continue;
                     }
 
@@ -1180,7 +1171,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                     // they were all running in parallel.
                     if (slot.beats > 0 && totalFrames > 0 &&
                         instance.readPositions.size() ==
-                            instance.slots.size() &&
+                            config.slots.size() &&
                         instance.lastSelectedIndexForPlayback !=
                             slotIndex) {
                         const unsigned int beatsPerLoop =
@@ -1306,12 +1297,8 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                             double tInPhase =
                                 instance.envTimeInPhase;
 
-                            const float attackMs =
-                                instance.attackMs.load(
-                                    std::memory_order_relaxed);
-                            const float releaseMs =
-                                instance.releaseMs.load(
-                                    std::memory_order_relaxed);
+                            const float attackMs = config.params.attackMs;
+                            const float releaseMs = config.params.releaseMs;
 
                             const double attackSeconds =
                                 std::max(
@@ -1407,10 +1394,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                         }
 
                         if (finalGain > 0.0F) {
-                            const bool routeThroughFilter =
-                                instance.routeThroughFilter.load(
-                                    std::memory_order_relaxed);
-                            if (routeThroughFilter) {
+                            if (config.params.routeThroughFilter) {
                                 loopMixedL += monoWithGain;
                                 loopMixedR += r * finalGain;
                             } else {
@@ -1625,21 +1609,20 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
             if (loopSnapshot && !loopSnapshot->empty()) {
                 for (auto& pair : *loopSnapshot) {
                     const std::string& loopModuleId = pair.first;
-                    auto& instance = pair.second;
-                    const int slotIndex = instance.selectedIndex.load(
-                        std::memory_order_relaxed);
-                    const float loopGainTarget = instance.gain.load(
-                        std::memory_order_relaxed);
+                    auto& instance = pair.second.playback;
+                    const auto& config = pair.second.config;
+                    const int slotIndex = config.params.selectedIndex;
+                    const float loopGainTarget = config.params.gain;
                     const bool matchesDelayLoop =
                         loopMatchesDelay(loopModuleId);
                     const bool matchesReverbLoop =
                         loopMatchesReverb(loopModuleId);
 
-                    const int wfIndex = instance.visualWaveformIndex;
+                    const int wfIndex = config.params.visualWaveformIndex;
 
                     if (slotIndex < 0 ||
                         slotIndex >= static_cast<int>(
-                                         instance.slots.size())) {
+                                         config.slots.size())) {
                         // Selected slot is out of range: keep the
                         // per-module Loop visual voice updated with
                         // silence so that the radial/connection
@@ -1657,7 +1640,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                         continue;
                     }
 
-                    auto& slot = instance.slots[static_cast<std::size_t>(
+                    const auto& slot = config.slots[static_cast<std::size_t>(
                         slotIndex)];
                     const auto& buffer = slot.buffer;
                     if (buffer == nullptr ||
@@ -1675,11 +1658,6 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                         continue;
                     }
 
-                    if (instance.readPositions.size() !=
-                        instance.slots.size()) {
-                        continue;
-                    }
-
                     const double sr = sampleRate_ > 0.0 ? sampleRate_
                                                          : 44100.0;
                     const double srcSr = buffer->sourceSampleRate;
@@ -1694,7 +1672,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                     // beat position.
                     if (slot.beats > 0 && totalFrames > 0 &&
                         instance.readPositions.size() ==
-                            instance.slots.size() &&
+                            config.slots.size() &&
                         instance.lastSelectedIndexForPlayback !=
                             slotIndex) {
                         const unsigned int beatsPerLoop =
@@ -1815,12 +1793,8 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                             double tInPhase =
                                 instance.envTimeInPhase;
 
-                            const float attackMs =
-                                instance.attackMs.load(
-                                    std::memory_order_relaxed);
-                            const float releaseMs =
-                                instance.releaseMs.load(
-                                    std::memory_order_relaxed);
+                            const float attackMs = config.params.attackMs;
+                            const float releaseMs = config.params.releaseMs;
 
                             const double attackSeconds =
                                 std::max(
@@ -1914,10 +1888,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                         }
 
                         if (finalGain > 0.0F) {
-                            const bool routeThroughFilter =
-                                instance.routeThroughFilter.load(
-                                    std::memory_order_relaxed);
-                            if (routeThroughFilter) {
+                            if (config.params.routeThroughFilter) {
                                 loopMixedL += monoWithGain;
                                 loopMixedR += r * finalGain;
                             } else {
@@ -2298,21 +2269,17 @@ bool AudioEngine::loadLoopSampleFromFile(const std::string& moduleId,
 
     sample.beats = effectiveBeats;
 
-    LoopInstance& instance = loopModules_[moduleId];
+    auto& instance = loopModules_[moduleId];
     if (static_cast<int>(instance.slots.size()) <= slotIndex) {
         instance.slots.resize(
             static_cast<std::size_t>(slotIndex + 1));
-        instance.readPositions.resize(instance.slots.size(),
-                                      0.0);
     }
 
     instance.slots[static_cast<std::size_t>(slotIndex)] =
         std::move(sample);
 
-    // Refresh the snapshot used by the audio thread.
-    loopModulesSnapshot_ =
-        std::make_shared<std::unordered_map<std::string, LoopInstance>>(
-            loopModules_);
+    loopChangesPending_ = true;
+    publishLoopChanges();
 
     juce::Logger::writeToLog(
         juce::String("[soundtable-core] Loop: loaded sample for module=") +
@@ -2339,73 +2306,78 @@ void AudioEngine::setLoopModuleParams(const std::string& moduleId,
                                       const float releaseMs,
                                       const bool routeThroughFilter)
 {
-    auto it = loopModules_.find(moduleId);
-    if (it == loopModules_.end()) {
-        // Creating the instance lazily allows MainComponent to drive
-        // parameters even before samples are loaded.
-        it = loopModules_.emplace(moduleId, LoopInstance{}).first;
-    }
-
-    LoopInstance& instance = it->second;
-
-    // Assign a visual waveform slot for this Loop module on first
-    // use so that the audio callback can write into a dedicated
-    // history buffer without realizar lookups costosos por módulo en
-    // cada muestra.
-    if (instance.visualWaveformIndex < 0) {
+    auto& config = loopModules_[moduleId];
+    int waveformIndex = config.params.visualWaveformIndex;
+    if (waveformIndex < 0) {
         const auto idxIt = loopModuleToWaveformIndex_.find(moduleId);
         if (idxIt != loopModuleToWaveformIndex_.end()) {
-            instance.visualWaveformIndex = idxIt->second;
+            waveformIndex = idxIt->second;
         } else if (numLoopWaveformSlots_ < kMaxLoopWaveforms) {
-            const int newIndex = numLoopWaveformSlots_++;
-            loopModuleToWaveformIndex_.emplace(moduleId, newIndex);
-            instance.visualWaveformIndex = newIndex;
+            waveformIndex = numLoopWaveformSlots_++;
+            loopModuleToWaveformIndex_.emplace(moduleId, waveformIndex);
         }
     }
-    int clampedIndex = selectedIndex;
-    if (clampedIndex < 0) {
-        clampedIndex = 0;
+    const LoopParams params{
+        std::max(0, selectedIndex), juce::jlimit(0.0F, 1.0F, linearGain),
+        attackMs, decayMs, durationMs, releaseMs, waveformIndex,
+        routeThroughFilter};
+    if (params != config.params) {
+        config.params = params;
+        if (!config.slots.empty()) {
+            loopChangesPending_ = true;
+        }
     }
-    instance.selectedIndex.store(clampedIndex,
-                                 std::memory_order_relaxed);
-    const float clampedGain = juce::jlimit(0.0F, 1.0F, linearGain);
-    instance.gain.store(clampedGain, std::memory_order_relaxed);
+}
 
-    instance.routeThroughFilter.store(routeThroughFilter,
-                                      std::memory_order_relaxed);
+void AudioEngine::publishLoopChanges()
+{
+    if (!loopChangesPending_) {
+        renderLoops_.collectRetired();
+        return;
+    }
 
-    instance.attackMs.store(attackMs, std::memory_order_relaxed);
-    instance.decayMs.store(decayMs, std::memory_order_relaxed);
-    instance.durationMs.store(durationMs, std::memory_order_relaxed);
-    instance.releaseMs.store(releaseMs, std::memory_order_relaxed);
+    auto next = std::make_unique<RenderLoops>();
+    for (const auto& [id, config] : loopModules_) {
+        if (config.slots.empty()) {
+            continue;
+        }
+        auto& loop = (*next)[id];
+        loop.config = config;
+        loop.playback.readPositions.resize(config.slots.size());
+    }
+    renderLoops_.publish(std::move(next));
+    loopChangesPending_ = false;
+}
 
-    // Updating parameters does not reset playback positions so that
-    // loops continue running even when muted. To honour this, we avoid
-    // rebuilding the snapshot on every parameter update (which would
-    // recreate LoopInstance copies with fresh readPositions). Instead,
-    // the audio thread keeps using the existing snapshot and we update
-    // the atomic fields used for selection and gain in-place when 
-    // possible.
+void AudioEngine::transferLoopPlayback(RenderLoops& next,
+                                        const RenderLoops& previous) noexcept
+{
+    for (auto& [id, loop] : next) {
+        const auto old = previous.find(id);
+        if (old == previous.end()) {
+            continue;
+        }
 
-    if (auto snapshot = loopModulesSnapshot_) {
-        auto snapIt = snapshot->find(moduleId);
-        if (snapIt != snapshot->end()) {
-            snapIt->second.selectedIndex.store(
-                clampedIndex, std::memory_order_relaxed);
-            snapIt->second.gain.store(
-                clampedGain, std::memory_order_relaxed);
-            snapIt->second.attackMs.store(attackMs,
-                                          std::memory_order_relaxed);
-            snapIt->second.decayMs.store(decayMs,
-                                         std::memory_order_relaxed);
-            snapIt->second.durationMs.store(durationMs,
-                                            std::memory_order_relaxed);
-            snapIt->second.releaseMs.store(releaseMs,
-                                           std::memory_order_relaxed);
-            snapIt->second.visualWaveformIndex =
-                instance.visualWaveformIndex;
-            snapIt->second.routeThroughFilter.store(
-                routeThroughFilter, std::memory_order_relaxed);
+        auto& playback = loop.playback;
+        const auto& prior = old->second.playback;
+        playback.envPhase = prior.envPhase;
+        playback.envValue = prior.envValue;
+        playback.envTimeInPhase = prior.envTimeInPhase;
+        playback.prevTargetGain = prior.prevTargetGain;
+
+        const auto& slots = loop.config.slots;
+        const auto& priorSlots = old->second.config.slots;
+        const auto commonCount = std::min(slots.size(), priorSlots.size());
+        for (std::size_t index = 0; index < commonCount; ++index) {
+            // Timing metadata can change while the decoded PCM is reused.
+            if (slots[index].buffer != nullptr &&
+                slots[index].buffer.get() == priorSlots[index].buffer.get() &&
+                slots[index].beats == priorSlots[index].beats) {
+                playback.readPositions[index] = prior.readPositions[index];
+                if (prior.lastSelectedIndexForPlayback == static_cast<int>(index)) {
+                    playback.lastSelectedIndexForPlayback = static_cast<int>(index);
+                }
+            }
         }
     }
 }
@@ -2548,7 +2520,7 @@ int AudioEngine::getLoopSampleBeats(const std::string& moduleId,
         return 0;
     }
 
-    const LoopInstance& instance = it->second;
+    const auto& instance = it->second;
     if (slotIndex >= static_cast<int>(instance.slots.size())) {
         return 0;
     }

@@ -14,6 +14,7 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_dsp/juce_dsp.h>
 
+#include "AudioStateHandoff.h"
 #include "core/Voices.h"
 
 namespace soundtable {
@@ -242,15 +243,13 @@ public:
                                 int beats,
                                 std::string* outError);
 
-    // Updates the runtime parameters for a loop module:
+    // Stages control-thread parameters for a loop module:
     //   - `selectedIndex` selects which of the loaded slots [0,3] is
     //     currently audible.
     //   - `linearGain` is a per-module gain in [0,1] applied to the
     //     loop output before mixing with the rest of the engine.
     //
-    // The internal playback phase for all slots continues advancing
-    // regardless of gain so that muting a connection to the master
-    // does not pause the loops.
+    // The selected slot advances even when its output is muted.
     void setLoopModuleParams(const std::string& moduleId,
                              int selectedIndex,
                              float linearGain,
@@ -259,6 +258,10 @@ public:
                              float durationMs,
                              float releaseMs,
                              bool routeThroughFilter);
+
+    // Control thread: publish staged loop changes together and reclaim
+    // state previously retired by the callback.
+    void publishLoopChanges();
 
     // Sets the global tempo in beats per minute used to time-align
     // loop playback. Loops with a valid `beats` value will adjust
@@ -604,149 +607,52 @@ private:
     };
 
     struct LoopSample {
-        std::shared_ptr<LoopSharedBuffer> buffer;
+        std::shared_ptr<const LoopSharedBuffer> buffer;
         int beats{0};
     };
 
-    struct LoopInstance {
-        // Per-slot decoded audio; typically up to 4 entries.
+    struct LoopParams {
+        int selectedIndex{0};
+        float gain{0.0F};
+        // The current envelope uses attack/release; preserve all controls
+        // from the scene for future ADSR use.
+        float attackMs{0.0F};
+        float decayMs{0.0F};
+        float durationMs{0.0F};
+        float releaseMs{0.0F};
+        int visualWaveformIndex{-1};
+        bool routeThroughFilter{false};
+
+        bool operator==(const LoopParams&) const = default;
+    };
+
+    struct LoopConfig {
         std::vector<LoopSample> slots;
-        // Shared playback position per slot, in source frames. Only
-        // touched on the audio thread.
+        LoopParams params;
+    };
+
+    struct LoopPlayback {
+        // Source frame positions, pre-sized by the publisher. After
+        // adoption all playback fields belong to the render thread.
         std::vector<double> readPositions;
-        // Last slot index whose playback position was aligned on the
-        // audio thread. Used to detect when the selected slot changes
-        // so that we can derive a new read position from the global
-        // loop beat counter.
         int lastSelectedIndexForPlayback{-1};
-        // Index of the currently audible slot.
-        std::atomic<int> selectedIndex{0};
-        // Linear gain in [0,1] applied to the selected slot.
-        std::atomic<float> gain{0.0F};
-
-        // Simple AR-style envelope configuration (milliseconds) and
-        // runtime state used to smooth gain changes for Loop
-        // modules. For now we use attack/release only; decay and
-        // duration are kept for future refinement when modelling the
-        // full ADSR from Reactable.
-        std::atomic<float> attackMs{0.0F};
-        std::atomic<float> decayMs{0.0F};
-        std::atomic<float> durationMs{0.0F};
-        std::atomic<float> releaseMs{0.0F};
-
         EnvelopePhase envPhase{EnvelopePhase::kIdle};
         double envValue{0.0};
         double envTimeInPhase{0.0};
         double prevTargetGain{0.0};
-
-        // Index into the visual loop waveform slots used solely for
-        // visualisation. Managed from the UI thread when
-        // `setLoopModuleParams` is called and consumed on the audio
-        // thread via the snapshot map.
-        int visualWaveformIndex{-1};
-
-        // When true, this Loop instance is considered upstream of the
-        // global Loop bus filter. Its audio contribution is routed
-        // through the Loop bus (and thus affected by the selected
-        // Filter module) instead of being mixed directly into the
-        // master output. Controlled from the UI thread according to
-        // active Loop → Filter connections.
-        std::atomic<bool> routeThroughFilter{false};
-
-        LoopInstance() = default;
-
-        // Custom copy constructor/assignment to allow the container of
-        // LoopInstance to be copied even though std::atomic is not
-        // copy-constructible by default.
-        LoopInstance(const LoopInstance& other)
-        {
-            slots = other.slots;
-            readPositions = other.readPositions;
-            lastSelectedIndexForPlayback =
-                other.lastSelectedIndexForPlayback;
-            selectedIndex.store(
-                other.selectedIndex.load(std::memory_order_relaxed),
-                std::memory_order_relaxed);
-            gain.store(other.gain.load(std::memory_order_relaxed),
-                       std::memory_order_relaxed);
-            visualWaveformIndex = other.visualWaveformIndex;
-            routeThroughFilter.store(
-                other.routeThroughFilter.load(
-                    std::memory_order_relaxed),
-                std::memory_order_relaxed);
-        }
-
-        LoopInstance& operator=(const LoopInstance& other)
-        {
-            if (this != &other) {
-                slots = other.slots;
-                readPositions = other.readPositions;
-                lastSelectedIndexForPlayback =
-                    other.lastSelectedIndexForPlayback;
-                selectedIndex.store(
-                    other.selectedIndex.load(std::memory_order_relaxed),
-                    std::memory_order_relaxed);
-                gain.store(
-                    other.gain.load(std::memory_order_relaxed),
-                    std::memory_order_relaxed);
-                visualWaveformIndex = other.visualWaveformIndex;
-                routeThroughFilter.store(
-                    other.routeThroughFilter.load(
-                        std::memory_order_relaxed),
-                    std::memory_order_relaxed);
-            }
-            return *this;
-        }
-
-        LoopInstance(LoopInstance&& other) noexcept
-        {
-            slots = std::move(other.slots);
-            readPositions = std::move(other.readPositions);
-            lastSelectedIndexForPlayback =
-                other.lastSelectedIndexForPlayback;
-            selectedIndex.store(
-                other.selectedIndex.load(std::memory_order_relaxed),
-                std::memory_order_relaxed);
-            gain.store(other.gain.load(std::memory_order_relaxed),
-                       std::memory_order_relaxed);
-            visualWaveformIndex = other.visualWaveformIndex;
-            routeThroughFilter.store(
-                other.routeThroughFilter.load(
-                    std::memory_order_relaxed),
-                std::memory_order_relaxed);
-        }
-
-        LoopInstance& operator=(LoopInstance&& other) noexcept
-        {
-            if (this != &other) {
-                slots = std::move(other.slots);
-                readPositions = std::move(other.readPositions);
-                lastSelectedIndexForPlayback =
-                    other.lastSelectedIndexForPlayback;
-                selectedIndex.store(
-                    other.selectedIndex.load(std::memory_order_relaxed),
-                    std::memory_order_relaxed);
-                gain.store(
-                    other.gain.load(std::memory_order_relaxed),
-                    std::memory_order_relaxed);
-                visualWaveformIndex = other.visualWaveformIndex;
-                routeThroughFilter.store(
-                    other.routeThroughFilter.load(
-                        std::memory_order_relaxed),
-                    std::memory_order_relaxed);
-            }
-            return *this;
-        }
     };
 
-    // Mutable map updated from the UI thread when loop samples are
-    // loaded or their parameters change.
-    std::unordered_map<std::string, LoopInstance> loopModules_;
+    struct RenderLoop {
+        LoopConfig config;
+        LoopPlayback playback;
+    };
 
-    // Snapshot pointer used by the audio thread for lock-free
-    // iteration over loop instances.
-    std::shared_ptr<std::unordered_map<std::string, LoopInstance>>
-        loopModulesSnapshot_;
+    using RenderLoops = std::unordered_map<std::string, RenderLoop>;
+    static void transferLoopPlayback(RenderLoops& next,
+                                     const RenderLoops& previous) noexcept;
+    std::unordered_map<std::string, LoopConfig> loopModules_; // Control thread.
+    bool loopChangesPending_{false};
+    soundtable::AudioStateHandoff<RenderLoops> renderLoops_;
 
     // Global tempo in BPM used for approximate loop sync.
     std::atomic<float> loopGlobalBpm_{120.0F};
