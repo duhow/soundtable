@@ -1831,6 +1831,7 @@ void MainComponent::timerCallback()
     updateAudioRoutingAndVoices(objects, modules, audioEdges,
                                 moduleToObjectId, globalVolumeGain);
     audioEngine_.publishLoopChanges();
+    audioEngine_.serviceSampleplay();
 
     // Inform the audio engine whether there is any module currently
     // carrying audible audio so that it can avoid running the full

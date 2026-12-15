@@ -148,13 +148,14 @@ public:
 
     // SoundFont / Sampleplay integration ---------------------------------
 
-    // Associates a SoundFont2 file path with the internal
-    // SampleplaySynth instance. If FluidSynth is not available or the
-    // soundfont cannot be loaded, the call is ignored and Sampleplay
-    // notes will remain silent.
+    // Control thread: prepare a SoundFont for block-boundary adoption.
+    // Keep the previous font if the replacement cannot be loaded.
     void setSampleplaySoundfont(const std::string& path);
 
-    // Triggers a single Sampleplay note using the given bank/program
+    // Control thread: service a device-rate change and reclaim old fonts.
+    void serviceSampleplay();
+
+    // Queues a single Sampleplay note using the given bank/program
     // preset, MIDI key (0-127) and normalised velocity in [0,1]. The
     // note is rendered by FluidSynth and mixed with the procedural
     // oscillators.

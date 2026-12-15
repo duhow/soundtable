@@ -31,8 +31,20 @@ public:
         delete retired_.exchange(nullptr, std::memory_order_acquire);
     }
 
+    [[nodiscard]] bool hasPending() const noexcept
+    {
+        return pending_.load(std::memory_order_relaxed) != nullptr;
+    }
+
     template <typename Transfer>
     State* adoptLatest(Transfer transfer) noexcept
+    {
+        return adoptLatest(transfer,
+                           [](const State&, const State*) noexcept { return true; });
+    }
+
+    template <typename Transfer, typename Accept>
+    State* adoptLatest(Transfer transfer, Accept accept) noexcept
     {
         // Keep rendering the old state until there is room to retire it.
         // The producer can clear this slot but never puts a pointer into it.
@@ -42,6 +54,10 @@ public:
         }
 
         if (auto* next = pending_.exchange(nullptr, std::memory_order_acquire)) {
+            if (!accept(*next, active_.get())) {
+                retired_.store(next, std::memory_order_release);
+                return active_.get();
+            }
             if (active_ != nullptr) {
                 transfer(*next, *active_);
                 retired_.store(active_.release(), std::memory_order_release);

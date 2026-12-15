@@ -149,6 +149,7 @@ void AudioEngine::audioDeviceAboutToStart(juce::AudioIODevice* device)
     const double sr =
         (device != nullptr) ? device->getCurrentSampleRate() : 44100.0;
     sampleRate_ = sr > 0.0 ? sr : 44100.0;
+    sampleplaySynth_->setSampleRate(sampleRate_);
 
     // The device manager splits larger blocks to this size before dispatch.
     const auto blockSize = static_cast<std::size_t>(
@@ -2581,6 +2582,22 @@ void AudioEngine::setSampleplaySoundfont(const std::string& path)
             juce::String("[soundtable-core] Sampleplay: failed to load "
                          "soundfont in AudioEngine: ") +
             path + " (" + error + ")");
+    }
+}
+
+void AudioEngine::serviceSampleplay()
+{
+    std::string error;
+    const auto dropped = sampleplaySynth_->serviceControlThread(&error);
+    if (!error.empty()) {
+        juce::Logger::writeToLog(
+            juce::String("[soundtable-core] Sampleplay: device-rate reload failed: ") +
+            error);
+    }
+    if (dropped != 0) {
+        juce::Logger::writeToLog(
+            juce::String("[soundtable-core] Sampleplay: note queue overflow, dropped ") +
+            juce::String(dropped));
     }
 }
 
