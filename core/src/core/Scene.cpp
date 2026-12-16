@@ -288,6 +288,7 @@ bool Scene::AddModule(std::unique_ptr<AudioModule> module)
   }
 
   modules_.emplace(id, std::move(module));
+  ++topologyRevision_;
   return true;
 }
 
@@ -307,6 +308,7 @@ bool Scene::RemoveModule(const std::string& module_id)
                      }),
       connections_.end());
 
+  ++topologyRevision_;
   return true;
 }
 
@@ -365,6 +367,7 @@ bool Scene::AddConnection(const Connection& connection)
   }
 
   connections_.push_back(connection);
+  ++topologyRevision_;
   return true;
 }
 
@@ -392,7 +395,11 @@ bool Scene::RemoveConnection(const std::string& from_module_id,
                      }),
       connections_.end());
 
-  return connections_.size() != original_size;
+  if (connections_.size() == original_size) {
+    return false;
+  }
+  ++topologyRevision_;
+  return true;
 }
 
 void Scene::UpsertObject(const ObjectInstance& object)

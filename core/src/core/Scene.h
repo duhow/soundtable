@@ -395,6 +395,12 @@ class Scene {
     return connections_;
   }
 
+  // Changes when the module or connection projection changes. Callers
+  // replacing the entire Scene must invalidate their cached revision.
+  [[nodiscard]] std::uint64_t topology_revision() const noexcept {
+    return topologyRevision_;
+  }
+
   [[nodiscard]] const std::unordered_map<std::int64_t, ObjectInstance>&
   objects() const {
     return objects_;
@@ -404,6 +410,7 @@ class Scene {
   ModuleStore modules_;
   std::vector<Connection> connections_;
   std::unordered_map<std::int64_t, ObjectInstance> objects_;
+  std::uint64_t topologyRevision_{0};
 };
 
 }  // namespace soundtable

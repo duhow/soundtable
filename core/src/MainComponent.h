@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -217,6 +218,8 @@ private:
     // off again, these pairs restore their original non-hardlink
     // connection instead of removing it entirely.
     std::unordered_set<std::string> promotedHardlinkPairs_;
+
+    std::optional<std::uint64_t> audioGraphRevision_;
 
     // Transport / tempo visualisation.
     float bpm_{120.0F};

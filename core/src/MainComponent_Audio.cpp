@@ -139,12 +139,6 @@ void MainComponent::toggleHardlinkBetweenObjects(
     const auto& objects = scene_.objects();
     const auto& modules = scene_.modules();
 
-    // Keep the engine's internal logical audio graph in sync with
-    // the current Scene so that audio-side structures (such as
-    // future DSP routing and visual voice mapping) can reason about
-    // modules and typed connections without re-parsing the Scene.
-    audioEngine_.rebuildAudioGraphFromScene(scene_);
-
     const auto itA = objects.find(objectIdA);
     const auto itB = objects.find(objectIdB);
     if (itA == objects.end() || itB == objects.end()) {
@@ -274,8 +268,8 @@ void MainComponent::triggerSampleplayNotesOnBeat(const bool strongBeat)
             bool hasMasterRoute = false;
             bool masterRouteMuted = true;
 
-            const auto audioEdges =
-                audioEngine_.audioGraph().audio_edges();
+            const auto& audioEdges =
+                audioEngine_.audioGraph().audio_edges_view();
 
             for (const auto& edge : audioEdges) {
                 if (edge.from_module_id != module->id() ||
@@ -1780,14 +1774,15 @@ void MainComponent::timerCallback()
         }
     }
 
-    // Keep the engine's internal logical audio graph in sync with the
-    // current Scene after hardlink and dynamic connection updates so
-    // that downstream routing and waveform taps can rely on a
-    // canonical list of typed edges.
-    audioEngine_.rebuildAudioGraphFromScene(scene_);
+    // Pose and continuous controls do not change the typed graph.
+    const auto revision = scene_.topology_revision();
+    if (audioGraphRevision_ != revision) {
+        audioEngine_.rebuildAudioGraphFromScene(scene_);
+        audioGraphRevision_ = revision;
+    }
 
     // Canonical edge lists derived from the current Scene snapshot.
-    const auto audioEdges = audioEngine_.audioGraph().audio_edges();
+    const auto& audioEdges = audioEngine_.audioGraph().audio_edges_view();
     const auto& graphEdges = audioEngine_.audioGraph().edges();
 
     // Precompute a lookup from module id to object tracking id, so we can

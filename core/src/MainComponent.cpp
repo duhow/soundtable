@@ -247,6 +247,7 @@ MainComponent::MainComponent(AudioEngine& audioEngine,
         std::string error;
 
         scene_ = soundtable::Scene{};
+        audioGraphRevision_.reset();
 
         const juce::String extension =
             patchFile.getFileExtension().toLowerCase();
