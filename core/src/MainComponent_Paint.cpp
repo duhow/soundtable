@@ -125,6 +125,8 @@ struct VisualFrameState {
 
     struct ConnectionDerived {
         const soundtable::Connection* connection{nullptr};
+        juce::Point<float> fromScreen;
+        juce::Point<float> toScreen;
         bool sourceMutedToMaster{false};
         bool explicitlyMuted{false};
         bool involvesSampleplay{false};
@@ -463,18 +465,13 @@ void MainComponent::paint(juce::Graphics& g)
             continue;
         }
 
-        const auto fromIt =
-            std::find_if(objects.begin(), objects.end(),
-                         [&conn](const auto& pair) {
-                             return pair.second.logical_id() ==
-                                    conn.from_module_id;
-                         });
-        const auto toIt =
-            std::find_if(objects.begin(), objects.end(),
-                         [&conn](const auto& pair) {
-                             return pair.second.logical_id() ==
-                                    conn.to_module_id;
-                         });
+        const auto fromId = moduleToObjectId.find(conn.from_module_id);
+        const auto toId = moduleToObjectId.find(conn.to_module_id);
+        if (fromId == moduleToObjectId.end() || toId == moduleToObjectId.end()) {
+            continue;
+        }
+        const auto fromIt = objects.find(fromId->second);
+        const auto toIt = objects.find(toId->second);
         if (fromIt == objects.end() || toIt == objects.end()) {
             continue;
         }
@@ -494,6 +491,8 @@ void MainComponent::paint(juce::Graphics& g)
 
         VisualFrameState::ConnectionDerived derived{};
         derived.connection = &conn;
+        derived.fromScreen = objectTableToScreen(fromObj, bounds);
+        derived.toScreen = objectTableToScreen(toObj, bounds);
 
         const std::string connKey = makeConnectionKey(conn);
 
@@ -2150,30 +2149,8 @@ void MainComponent::paintModuleConnections(
 
         const auto& conn = *derivedState.connection;
 
-        const auto fromIt =
-            std::find_if(objects.begin(), objects.end(),
-                         [&conn](const auto& pair) {
-                             return pair.second.logical_id() ==
-                                    conn.from_module_id;
-                         });
-        const auto toIt =
-            std::find_if(objects.begin(), objects.end(),
-                         [&conn](const auto& pair) {
-                             return pair.second.logical_id() ==
-                                    conn.to_module_id;
-                         });
-        if (fromIt == objects.end() || toIt == objects.end()) {
-            continue;
-        }
-
-        const auto& fromObj = fromIt->second;
-        const auto& toObj = toIt->second;
-
-        const auto fromPos = objectTableToScreen(fromObj, bounds);
-        const auto toPos = objectTableToScreen(toObj, bounds);
-
-        const juce::Point<float> p1{fromPos.x, fromPos.y};
-        const juce::Point<float> p2{toPos.x, toPos.y};
+        const auto p1 = derivedState.fromScreen;
+        const auto p2 = derivedState.toScreen;
         const std::string connKey = makeConnectionKey(conn);
 
         const bool isMutedConnection =
