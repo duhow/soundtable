@@ -17,5 +17,12 @@ public:
     SoundtableLookAndFeel();
 
 private:
+    // Picks the first installed sans-serif family from a candidate
+    // list as the default typeface name. If none is installed the
+    // name is left unset so JUCE falls back to its own platform
+    // default instead of forcing a missing family (which would
+    // resolve to a null typeface and render all text invisible).
+    void applySansSerifFallback();
+
     juce::Typeface::Ptr embeddedTypeface_;
 };
