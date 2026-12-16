@@ -10,8 +10,12 @@
 #include "core/AudioModules.h"
 
 using soundtable::ui::colourFromArgb;
+using soundtable::ui::drawProceduralModuleIcon;
+using soundtable::ui::fillTriangleArrow;
 using soundtable::ui::isConnectionGeometricallyActive;
 using soundtable::ui::makeConnectionKey;
+using soundtable::ui::ProceduralIconStyle;
+using soundtable::ui::proceduralIconTint;
 
 namespace {
 
@@ -1708,54 +1712,9 @@ void MainComponent::paint(juce::Graphics& g)
                 if (!drewAtlasIcon) {
                     // Fallback: reuse simple procedural icons; no text in
                     // the dock to keep it clean.
-                    const float iconRadius = nodeRadiusDock * 0.7F;
-                    const float left = cx - iconRadius;
-                    const float right = cx + iconRadius;
-                    const float top = cy - iconRadius * 0.5F;
-                    const float midY = cy;
-                    const float bottom = cy + iconRadius * 0.5F;
-
-                    // Dynamically tint based on brightness.
-                    const float brightness = bodyColour.getBrightness();
-                    const juce::Colour iconTint =
-                        brightness > 0.6F
-                            ? juce::Colour::fromRGB(0x20, 0x20, 0x20)
-                            : juce::Colours::white;
-                    g.setColour(iconTint.withAlpha(0.9F));
-
-                    const bool isOscillatorIconDock =
-                        (iconId == "oscillator" ||
-                         iconId.rfind("oscillator_", 0) == 0);
-
-                    if (isOscillatorIconDock) {
-                        juce::Path wave;
-                        const int segments = 20;
-                        for (int i = 0; i <= segments; ++i) {
-                            const float t = static_cast<float>(i) /
-                                            static_cast<float>(segments);
-                            const float x = juce::jmap(
-                                t, 0.0F, 1.0F, left, right);
-                            const float s = std::sin(
-                                t * juce::MathConstants<float>::twoPi);
-                            const float y =
-                                midY - s * iconRadius * 0.4F;
-                            if (i == 0) {
-                                wave.startNewSubPath(x, y);
-                            } else {
-                                wave.lineTo(x, y);
-                            }
-                        }
-                        g.strokePath(wave, juce::PathStrokeType(1.4F));
-                    } else if (iconId == "filter") {
-                        juce::Path curve;
-                        curve.startNewSubPath(left, bottom);
-                        curve.quadraticTo({cx, top}, {right, midY});
-                        g.strokePath(curve, juce::PathStrokeType(1.4F));
-                    } else if (iconId == "effect") {
-                        const float r = iconRadius * 0.6F;
-                        g.drawEllipse(cx - r, cy - r, r * 2.0F, r * 2.0F,
-                                      1.4F);
-                    }
+                    drawProceduralModuleIcon(g, iconId, cx, cy,
+                                             nodeRadiusDock * 0.7F,
+                                             bodyColour);
                 }
 
 #if !defined(NDEBUG)
@@ -3388,14 +3347,7 @@ void MainComponent::paintNodeSideControls(
                 baseCenter.x - tx * halfWidth,
                 baseCenter.y - ty * halfWidth);
 
-            juce::Path tri;
-            tri.startNewSubPath(tip);
-            tri.lineTo(base1);
-            tri.lineTo(base2);
-            tri.closeSubPath();
-
-            g.setColour(freqForegroundColour);
-            g.fillPath(tri);
+            fillTriangleArrow(g, tip, base1, base2, freqForegroundColour);
         } else if (moduleForObject != nullptr &&
                moduleForObject->is<soundtable::LoopModule>()) {
             const int segmentsCount = 4;
@@ -3494,14 +3446,7 @@ void MainComponent::paintNodeSideControls(
                     baseCenter.x - tx * halfWidth,
                     baseCenter.y - ty * halfWidth);
 
-                juce::Path tri;
-                tri.startNewSubPath(tip);
-                tri.lineTo(base1);
-                tri.lineTo(base2);
-                tri.closeSubPath();
-
-                g.setColour(freqForegroundColour);
-                g.fillPath(tri);
+                fillTriangleArrow(g, tip, base1, base2, freqForegroundColour);
             }
              } else if (moduleForObject != nullptr &&
                   moduleForObject->is<soundtable::DelayModule>()) {
@@ -3733,14 +3678,7 @@ void MainComponent::paintNodeSideControls(
                         baseCenter.x - tx * halfWidth,
                         baseCenter.y - ty * halfWidth);
 
-                    juce::Path tri;
-                    tri.startNewSubPath(tip);
-                    tri.lineTo(base1);
-                    tri.lineTo(base2);
-                    tri.closeSubPath();
-
-                    g.setColour(freqForegroundColour);
-                    g.fillPath(tri);
+                    fillTriangleArrow(g, tip, base1, base2, freqForegroundColour);
                 }
             }
         } else {
@@ -3853,14 +3791,12 @@ void MainComponent::paintNodeModulePanel(
         const float leftX = panelBounds.getX();
         const float centreY = cy;
 
-        juce::Path tri;
-        tri.startNewSubPath(leftX, centreY - triHalfHeight);
-        tri.lineTo(leftX, centreY + triHalfHeight);
-        tri.lineTo(leftX - triWidth, centreY);
-        tri.closeSubPath();
-
-        g.setColour(panelBorder);
-        g.fillPath(tri);
+        fillTriangleArrow(
+            g,
+            juce::Point<float>(leftX, centreY - triHalfHeight),
+            juce::Point<float>(leftX, centreY + triHalfHeight),
+            juce::Point<float>(leftX - triWidth, centreY),
+            panelBorder);
     }
 
     constexpr float kTabStripHeight = 26.0F;
@@ -4169,95 +4105,62 @@ void MainComponent::paintNodeIconAndModeButton(
 
     if (!drewAtlasIcon) {
         const float iconRadius = nodeRadius * 0.6F;
-        const float left = cx - iconRadius;
-        const float right = cx + iconRadius;
-        const float top = cy - iconRadius * 0.5F;
-        const float midY = cy;
-        const float bottom = cy + iconRadius * 0.5F;
+        // Node icons use more wave segments and thicker strokes than
+        // the dock/HUD defaults, and the effect dot gets orbiting dots.
+        const ProceduralIconStyle nodeIconStyle{
+            .waveSegments = 24,
+            .strokeThickness = 1.6F,
+            .effectStrokeThickness = 1.5F,
+            .effectWithDots = true};
 
-        const float proceduralBrightness = bodyColour.getBrightness();
-        const juce::Colour iconTint =
-            proceduralBrightness > 0.6F
-                ? juce::Colour::fromRGB(0x20, 0x20, 0x20)
-                : juce::Colours::white;
-        g.setColour(iconTint.withAlpha(0.9F));
-
-        const bool isOscillatorIcon =
-            (iconId == "oscillator" ||
-             iconId.rfind("oscillator_", 0) == 0);
-
-        if (isOscillatorIcon) {
-            juce::Path wave;
-            const int segments = 24;
-            for (int i = 0; i <= segments; ++i) {
-                const float t = static_cast<float>(i) /
-                                static_cast<float>(segments);
-                const float x = juce::jmap(t, 0.0F, 1.0F, left, right);
-                const float s =
-                    std::sin(t * juce::MathConstants<float>::twoPi);
-                const float y = midY - s * iconRadius * 0.4F;
-                if (i == 0) {
-                    wave.startNewSubPath(x, y);
-                } else {
-                    wave.lineTo(x, y);
+        if (!drawProceduralModuleIcon(g, iconId, cx, cy, iconRadius,
+                                      bodyColour, nodeIconStyle)) {
+            if (iconId == "sampler") {
+                const float left = cx - iconRadius;
+                const float right = cx + iconRadius;
+                const float midY = cy;
+                g.setColour(proceduralIconTint(bodyColour).withAlpha(0.9F));
+                const float barWidth = (right - left) / 6.0F;
+                for (int i = 0; i < 6; ++i) {
+                    const float x = left +
+                                    (static_cast<float>(i) + 0.5F) *
+                                        barWidth;
+                    const float hFactor = 0.3F +
+                                           0.1F * static_cast<float>(i);
+                    const float yTop = midY - iconRadius * hFactor;
+                    const float yBottom = midY + iconRadius * 0.3F;
+                    g.drawLine(x, yTop, x, yBottom, 1.5F);
                 }
-            }
-            g.strokePath(wave, juce::PathStrokeType(1.6F));
-        } else if (iconId == "filter") {
-            juce::Path curve;
-            curve.startNewSubPath(left, bottom);
-            curve.quadraticTo({cx, top}, {right, midY});
-            g.strokePath(curve, juce::PathStrokeType(1.6F));
-        } else if (iconId == "sampler") {
-            const float barWidth = (right - left) / 6.0F;
-            for (int i = 0; i < 6; ++i) {
-                const float x = left +
-                                (static_cast<float>(i) + 0.5F) *
-                                    barWidth;
-                const float hFactor = 0.3F +
-                                       0.1F * static_cast<float>(i);
-                const float yTop = midY - iconRadius * hFactor;
-                const float yBottom = midY + iconRadius * 0.3F;
-                g.drawLine(x, yTop, x, yBottom, 1.5F);
-            }
-        } else if (iconId == "effect") {
-            const float r = iconRadius * 0.6F;
-            g.drawEllipse(cx - r, cy - r, r * 2.0F, r * 2.0F, 1.5F);
-            for (int i = 0; i < 3; ++i) {
-                const float a = juce::MathConstants<float>::twoPi *
-                                static_cast<float>(i) / 3.0F;
-                const float ex = cx + r * std::cos(a);
-                const float ey = cy + r * std::sin(a);
-                g.fillEllipse(ex - 2.0F, ey - 2.0F, 4.0F, 4.0F);
-            }
-        } else if (iconId == "controller") {
-            const float innerR = iconRadius * 0.4F;
-            const float outerR = iconRadius * 0.8F;
-            g.drawEllipse(cx - innerR, cy - innerR, innerR * 2.0F,
-                          innerR * 2.0F, 1.2F);
-            g.drawEllipse(cx - outerR, cy - outerR, outerR * 2.0F,
-                          outerR * 2.0F, 1.2F);
-        } else {
-            juce::String fallbackLabel(object.logical_id());
-            if (moduleForObject != nullptr) {
-                const auto& moduleLabel = moduleForObject->label();
-                if (!moduleLabel.empty()) {
-                    fallbackLabel = moduleLabel + " (" +
-                                    object.logical_id() + ")";
+            } else if (iconId == "controller") {
+                g.setColour(proceduralIconTint(bodyColour).withAlpha(0.9F));
+                const float innerR = iconRadius * 0.4F;
+                const float outerR = iconRadius * 0.8F;
+                g.drawEllipse(cx - innerR, cy - innerR, innerR * 2.0F,
+                              innerR * 2.0F, 1.2F);
+                g.drawEllipse(cx - outerR, cy - outerR, outerR * 2.0F,
+                              outerR * 2.0F, 1.2F);
+            } else {
+                juce::String fallbackLabel(object.logical_id());
+                if (moduleForObject != nullptr) {
+                    const auto& moduleLabel = moduleForObject->label();
+                    if (!moduleLabel.empty()) {
+                        fallbackLabel = moduleLabel + " (" +
+                                        object.logical_id() + ")";
+                    }
                 }
+                const float fallbackBrightness = bodyColour.getBrightness();
+                const juce::Colour textTint =
+                    fallbackBrightness > 0.6F ? juce::Colours::black
+                                              : juce::Colours::white;
+                g.setColour(textTint);
+                g.setFont(14.0F);
+                g.drawText(fallbackLabel,
+                           juce::Rectangle<float>(cx - nodeRadius,
+                                                  cy - nodeRadius,
+                                                  nodeRadius * 2.0F,
+                                                  nodeRadius * 2.0F),
+                           juce::Justification::centred, false);
             }
-            const float fallbackBrightness = bodyColour.getBrightness();
-            const juce::Colour textTint =
-                fallbackBrightness > 0.6F ? juce::Colours::black
-                                          : juce::Colours::white;
-            g.setColour(textTint);
-            g.setFont(14.0F);
-            g.drawText(fallbackLabel,
-                       juce::Rectangle<float>(cx - nodeRadius,
-                                              cy - nodeRadius,
-                                              nodeRadius * 2.0F,
-                                              nodeRadius * 2.0F),
-                       juce::Justification::centred, false);
         }
     }
 
@@ -4944,54 +4847,9 @@ void MainComponent::paintDockAndHud(
                 if (!drewAtlasIcon) {
                     // Fallback: reuse simple procedural icons; no text in
                     // the dock to keep it clean.
-                    const float iconRadius = nodeRadiusDock * 0.7F;
-                    const float left = cx - iconRadius;
-                    const float right = cx + iconRadius;
-                    const float top = cy - iconRadius * 0.5F;
-                    const float midY = cy;
-                    const float bottom = cy + iconRadius * 0.5F;
-
-                    // Dynamically tint based on brightness.
-                    const float brightness = bodyColour.getBrightness();
-                    const juce::Colour iconTint =
-                        brightness > 0.6F
-                            ? juce::Colour::fromRGB(0x20, 0x20, 0x20)
-                            : juce::Colours::white;
-                    g.setColour(iconTint.withAlpha(0.9F));
-
-                    const bool isOscillatorIconDock =
-                        (iconId == "oscillator" ||
-                         iconId.rfind("oscillator_", 0) == 0);
-
-                    if (isOscillatorIconDock) {
-                        juce::Path wave;
-                        const int segments = 20;
-                        for (int i = 0; i <= segments; ++i) {
-                            const float t = static_cast<float>(i) /
-                                            static_cast<float>(segments);
-                            const float x = juce::jmap(
-                                t, 0.0F, 1.0F, left, right);
-                            const float s = std::sin(
-                                t * juce::MathConstants<float>::twoPi);
-                            const float y =
-                                midY - s * iconRadius * 0.4F;
-                            if (i == 0) {
-                                wave.startNewSubPath(x, y);
-                            } else {
-                                wave.lineTo(x, y);
-                            }
-                        }
-                        g.strokePath(wave, juce::PathStrokeType(1.4F));
-                    } else if (iconId == "filter") {
-                        juce::Path curve;
-                        curve.startNewSubPath(left, bottom);
-                        curve.quadraticTo({cx, top}, {right, midY});
-                        g.strokePath(curve, juce::PathStrokeType(1.4F));
-                    } else if (iconId == "effect") {
-                        const float r = iconRadius * 0.6F;
-                        g.drawEllipse(cx - r, cy - r, r * 2.0F, r * 2.0F,
-                                      1.4F);
-                    }
+                    drawProceduralModuleIcon(g, iconId, cx, cy,
+                                             nodeRadiusDock * 0.7F,
+                                             bodyColour);
                 }
 
 #if !defined(NDEBUG)

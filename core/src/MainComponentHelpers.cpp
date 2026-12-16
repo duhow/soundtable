@@ -212,5 +212,88 @@ bool generateConnectionFromModules(
     return true;
 }
 
+juce::Colour proceduralIconTint(const juce::Colour& bodyColour)
+{
+    // Dynamically tint based on brightness.
+    return bodyColour.getBrightness() > 0.6F
+               ? juce::Colour::fromRGB(0x20, 0x20, 0x20)
+               : juce::Colours::white;
+}
+
+bool drawProceduralModuleIcon(juce::Graphics& g,
+                              const std::string& iconId,
+                              const float cx,
+                              const float cy,
+                              const float iconRadius,
+                              const juce::Colour& bodyColour,
+                              const ProceduralIconStyle& style)
+{
+    const bool isOscillatorIcon =
+        (iconId == "oscillator" || iconId.rfind("oscillator_", 0) == 0);
+
+    if (!isOscillatorIcon && iconId != "filter" && iconId != "effect")
+        return false;
+
+    g.setColour(proceduralIconTint(bodyColour).withAlpha(0.9F));
+
+    const float left = cx - iconRadius;
+    const float right = cx + iconRadius;
+    const float top = cy - iconRadius * 0.5F;
+    const float midY = cy;
+    const float bottom = cy + iconRadius * 0.5F;
+
+    if (isOscillatorIcon) {
+        juce::Path wave;
+        const int segments = style.waveSegments;
+        for (int i = 0; i <= segments; ++i) {
+            const float t = static_cast<float>(i) /
+                            static_cast<float>(segments);
+            const float x = juce::jmap(t, 0.0F, 1.0F, left, right);
+            const float s = std::sin(t * juce::MathConstants<float>::twoPi);
+            const float y = midY - s * iconRadius * 0.4F;
+            if (i == 0) {
+                wave.startNewSubPath(x, y);
+            } else {
+                wave.lineTo(x, y);
+            }
+        }
+        g.strokePath(wave, juce::PathStrokeType(style.strokeThickness));
+    } else if (iconId == "filter") {
+        juce::Path curve;
+        curve.startNewSubPath(left, bottom);
+        curve.quadraticTo({cx, top}, {right, midY});
+        g.strokePath(curve, juce::PathStrokeType(style.strokeThickness));
+    } else {  // "effect"
+        const float r = iconRadius * 0.6F;
+        g.drawEllipse(cx - r, cy - r, r * 2.0F, r * 2.0F,
+                      style.effectStrokeThickness);
+        if (style.effectWithDots) {
+            for (int i = 0; i < 3; ++i) {
+                const float a = juce::MathConstants<float>::twoPi *
+                                static_cast<float>(i) / 3.0F;
+                const float ex = cx + r * std::cos(a);
+                const float ey = cy + r * std::sin(a);
+                g.fillEllipse(ex - 2.0F, ey - 2.0F, 4.0F, 4.0F);
+            }
+        }
+    }
+    return true;
+}
+
+void fillTriangleArrow(juce::Graphics& g,
+                       const juce::Point<float>& a,
+                       const juce::Point<float>& b,
+                       const juce::Point<float>& c,
+                       const juce::Colour& colour)
+{
+    juce::Path tri;
+    tri.startNewSubPath(a.x, a.y);
+    tri.lineTo(b.x, b.y);
+    tri.lineTo(c.x, c.y);
+    tri.closeSubPath();
+
+    g.setColour(colour);
+    g.fillPath(tri);
+}
 
 }  // namespace soundtable::ui

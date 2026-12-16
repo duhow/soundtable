@@ -55,4 +55,40 @@ bool generateConnectionFromModules(
     bool isHardlink,
     Connection& outConnection);
 
+// Tint used by the procedural module icons: dark on bright bodies,
+// white on dark ones.
+juce::Colour proceduralIconTint(const juce::Colour& bodyColour);
+
+// Style knobs for the shared procedural module icons; the defaults
+// match the dock and HUD rendering.
+struct ProceduralIconStyle {
+    int waveSegments = 20;
+    float strokeThickness = 1.4F;
+    float effectStrokeThickness = 1.4F;
+    bool effectWithDots = false;
+};
+
+// Draw the procedural fallback icons shared by the dock, the node
+// icon and the HUD: a sine wave for oscillators, a quadratic filter
+// curve and an effect dot (optionally with three orbiting dots).
+// Colours are tinted via proceduralIconTint(). Returns true when
+// `iconId` matched one of the shared icons; false leaves the caller
+// free to draw its own fallback (sampler bars, controller rings or
+// a text label).
+bool drawProceduralModuleIcon(juce::Graphics& g,
+                              const std::string& iconId,
+                              float cx,
+                              float cy,
+                              float iconRadius,
+                              const juce::Colour& bodyColour,
+                              const ProceduralIconStyle& style = {});
+
+// Fill the triangle through three points; used for the small arrow
+// heads painted on module connectors and panel tabs.
+void fillTriangleArrow(juce::Graphics& g,
+                       const juce::Point<float>& a,
+                       const juce::Point<float>& b,
+                       const juce::Point<float>& c,
+                       const juce::Colour& colour);
+
 }  // namespace soundtable::ui
