@@ -111,7 +111,11 @@ void MainComponent::repaintWithRateLimit()
     constexpr double kMaxRepaintsPerSecond = 60.0;
     const double minRepaintInterval = 1.0 / kMaxRepaintsPerSecond;
 
-    if (nowSeconds - lastRepaintSeconds_ >= minRepaintInterval) {
+    // Allow timer jitter: JUCE rounds the 60 Hz period down to 16 ms,
+    // so a strict comparison would skip some frames.
+    constexpr double kTimerJitterSeconds = 0.002;
+    if (nowSeconds - lastRepaintSeconds_ >=
+        minRepaintInterval - kTimerJitterSeconds) {
         repaint();
         lastRepaintSeconds_ = nowSeconds;
     }
@@ -852,12 +856,10 @@ MainComponent::MainComponent(AudioEngine& audioEngine,
         juce::Time::getMillisecondCounterHiRes() / 1000.0;
     lastTimerSeconds_ = nowSeconds;
     lastRepaintSeconds_ = nowSeconds;
-    // Increasing the timer frequency reduces the temporal
-    // quantisation of Sequencer steps (which are currently
-    // advanced from `timerCallback` using `transportBeats()`) and
-    // makes each note fire closer to its ideal beat. 240 Hz
-    // corresponds to a nominal resolution of ~4.2 ms.
-    startTimerHz(240);
+    // Sequencer notes are dispatched by the audio callback, so the
+    // timer only drives routing, visuals and parameter mirroring; it
+    // matches the 60 Hz repaint cap.
+    startTimerHz(60);
 }
 
 juce::Image MainComponent::getCachedAtlasIcon(const std::string& iconId,
