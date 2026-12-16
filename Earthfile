@@ -23,12 +23,15 @@ the-base:
         apt-get install -y --no-install-recommends \
             build-essential \
             cmake \
+            ninja-build \
+            ccache \
             git \
             libzip-dev \
             pkg-config \
             libasound2-dev \
             libjack-jackd2-dev \
             ladspa-sdk \
+            unzip \
             libx11-dev \
             libxcomposite-dev \
             libxcursor-dev \
@@ -58,12 +61,45 @@ the-base:
     COPY resources ./resources
     COPY core ./core
     COPY tracker ./tracker
-    COPY tests ./tests
-    COPY research ./research
 
-# Stage auxiliar: calcula la versión por defecto a partir de git
-version-info:
+# Stage auxiliar: refresca los mtimes de las fuentes según su hash de
+# contenido. Earthly asigna un mtime congelado (~2020) a todo lo que copia,
+# así que ninja nunca detectaría cambios de contenido contra un build dir
+# persistente. Aquí comparamos cada archivo contra el hash guardado en un
+# cache mount y hacemos touch solo de los que cambiaron: ninja recompila
+# únicamente lo modificado.
+#
+# Código propio: hash por archivo. Terceros (JUCE/reacTIVision/external):
+# hash de todo el árbol; si cambian (p.ej. bump de submodule) se toca el
+# árbol completo y ccache se encarga de que lo no modificado sea barato.
+sync-mtimes:
     FROM +the-base
+
+    RUN --mount=type=cache,target=/opt/soundtable/.srcstate,sharing=locked \
+        find core tracker resources CMakeLists.txt -type f \
+            -exec sh -c '\
+                for f do \
+                    h="$(sha1sum "$f")"; h="${h%% *}"; \
+                    pf=".srcstate/$f"; \
+                    if [ ! -f "$pf" ] || [ "$(cat "$pf")" != "$h" ]; then \
+                        touch "$f"; \
+                        mkdir -p "$(dirname "$pf")"; \
+                        printf "%s" "$h" > "$pf"; \
+                    fi; \
+                done' sh {} + && \
+        for d in JUCE reacTIVision external; do \
+            h="$(find "$d" -type f -print0 | sort -z | xargs -0 sha1sum | sha1sum)"; h="${h%% *}"; \
+            if [ ! -f ".srcstate/$d.sum" ] || [ "$(cat ".srcstate/$d.sum")" != "$h" ]; then \
+                find "$d" -type f -exec touch {} +; \
+                printf "%s" "$h" > ".srcstate/$d.sum"; \
+            fi; \
+        done
+
+# Stage auxiliar: calcula la versión por defecto a partir de git.
+# Solo necesita .git, no el toolchain ni las fuentes: así hereda de
+# +base-system y sigue en cache aunque cambie el código.
+version-info:
+    FROM +base-system
 
     WORKDIR /opt/soundtable
 
@@ -78,17 +114,37 @@ version-info:
     SAVE ARTIFACT version.txt
 
 # Target principal: compila soundtable-core (JUCE) y soundtable-tracker (OpenCV)
+#
+# Estrategia de cacheo:
+#  - ccache montado como cache mount: los objetos de JUCE/terceros que no
+#    cambian se recuperan sin recompilar.
+#  - Directorio de build persistente (cache mount): cmake/ninja hacen builds
+#    incrementales de verdad, solo se recompilan los TUs modificados.
+#    +sync-mtimes garantiza que los mtimes reflejen cambios de contenido.
+#  - Los binarios se copian a dist/ (dentro de la imagen, fuera del mount)
+#    porque SAVE ARTIFACT no ve el contenido de un cache mount.
 
 build:
-    FROM +the-base
+    FROM +sync-mtimes
 
-    RUN mkdir -p build && cd build && \
-        cmake -DCMAKE_BUILD_TYPE=Release .. && \
-        cmake --build . --config Release -- -j$(nproc)
+    RUN --mount=type=cache,target=/root/.cache/ccache,sharing=locked \
+        --mount=type=cache,target=/opt/soundtable/build,sharing=locked \
+        mkdir -p build dist && \
+        cd build && \
+        cmake -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DSOUNDTABLE_BUILD_TESTS=OFF \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            .. && \
+        cmake --build . --config Release -- -j$(nproc) && \
+        cp core/soundtable-core_artefacts/Release/Soundtable ../dist/Soundtable && \
+        cp soundtable-tracker ../dist/soundtable-tracker && \
+        ccache -s 2>&1 | grep -iE "hit|miss|cachedir" || true
 
     # Exportamos los binarios al host como artefactos locales.
-    SAVE ARTIFACT build/core/soundtable-core_artefacts/Release/Soundtable AS LOCAL build/Soundtable
-    SAVE ARTIFACT build/soundtable-tracker AS LOCAL build/soundtable-tracker
+    SAVE ARTIFACT dist/Soundtable AS LOCAL build/Soundtable
+    SAVE ARTIFACT dist/soundtable-tracker AS LOCAL build/soundtable-tracker
 
 
 # Target AppImage: genera un AppImage con todas las dependencias necesarias
@@ -166,12 +222,31 @@ appimage:
     SAVE ARTIFACT Soundtable-x86_64.AppImage AS LOCAL build/Soundtable-x86_64.AppImage
 
 
-# Target de tests: construye y ejecuta CTest
-
 test:
-    FROM +the-base
+    FROM +sync-mtimes
 
-    RUN mkdir -p build && cd build && \
-        cmake -DCMAKE_BUILD_TYPE=Debug -DSOUNDTABLE_BUILD_TESTS=ON .. && \
+    COPY tests ./tests
+
+    RUN --mount=type=cache,target=/root/.cache/ccache,sharing=locked \
+        --mount=type=cache,target=/opt/soundtable/build,sharing=locked \
+        --mount=type=cache,target=/opt/soundtable/.srcstate,sharing=locked \
+        find tests -type f \
+            -exec sh -c '\
+                for f do \
+                    h="$(sha1sum "$f")"; h="${h%% *}"; \
+                    pf=".srcstate/$f"; \
+                    if [ ! -f "$pf" ] || [ "$(cat "$pf")" != "$h" ]; then \
+                        touch "$f"; \
+                        mkdir -p "$(dirname "$pf")"; \
+                        printf "%s" "$h" > "$pf"; \
+                    fi; \
+                done' sh {} + && \
+        mkdir -p build && cd build && \
+        cmake -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DSOUNDTABLE_BUILD_TESTS=ON \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            .. && \
         cmake --build . --config Debug -- -j$(nproc) && \
         ctest --output-on-failure
