@@ -82,6 +82,14 @@ struct Note {
   std::uint64_t generation{};
 };
 
+Note makeNoteOn(const int bank, const int program, const int midiKey,
+                const float velocity01) noexcept
+{
+  const auto velocity = static_cast<int>(
+      std::clamp(velocity01, 0.0F, 1.0F) * 127.0F);
+  return {bank, program, std::clamp(midiKey, 0, 127), std::max(1, velocity)};
+}
+
 void applyNote(PreparedSynth& state, const Note& note)
 {
   auto* synth = state.synth.get();
@@ -250,15 +258,17 @@ unsigned int SampleplaySynth::serviceControlThread(std::string* error_message)
 void SampleplaySynth::noteOn(const int bank, const int program,
                             const int midiKey, const float velocity01)
 {
-  const auto velocity = static_cast<int>(
-      std::clamp(velocity01, 0.0F, 1.0F) * 127.0F);
-  impl_->pushNote({bank, program, std::clamp(midiKey, 0, 127),
-                   std::max(1, velocity)});
+  impl_->pushNote(makeNoteOn(bank, program, midiKey, velocity01));
 }
 
 void SampleplaySynth::noteOff(const int midiKey)
 {
   impl_->pushNote({0, 0, std::clamp(midiKey, 0, 127), 0});
+}
+
+std::uint64_t SampleplaySynth::controlFontGeneration() const noexcept
+{
+  return impl_->preferredGeneration;
 }
 
 bool SampleplaySynth::prepareBlock() noexcept
@@ -290,8 +300,14 @@ bool SampleplaySynth::prepareBlock() noexcept
              impl_->readIndex.load(std::memory_order_relaxed);
 }
 
-void SampleplaySynth::renderPreparedBlock(float* const left, float* const right,
-                                         const int numSamples)
+std::uint64_t SampleplaySynth::preparedFontGeneration() const noexcept
+{
+  return impl_->renderState != nullptr ? impl_->renderState->generation : 0;
+}
+
+void SampleplaySynth::renderPreparedBlock(
+    float* const left, float* const right, const int numSamples,
+    const std::span<const TimedNoteOn> notes)
 {
   auto* state = impl_->renderState;
   if (state == nullptr || left == nullptr || right == nullptr || numSamples <= 0) {
@@ -301,8 +317,24 @@ void SampleplaySynth::renderPreparedBlock(float* const left, float* const right,
   // Keep the FIFO and captured presets across device-rate rebuilds. An
   // explicitly superseded font must not trigger its notes on a new font.
   impl_->renderNotes(*state);
-  (void)fluid_synth_write_float(state->synth.get(), numSamples, left, 0, 1,
-                                right, 0, 1);
+  int cursor = 0;
+  const auto renderTo = [&](const int next) {
+    if (next > cursor) {
+      (void)fluid_synth_write_float(state->synth.get(), next - cursor,
+                                    left, cursor, 1, right, cursor, 1);
+      cursor = next;
+    }
+  };
+  for (const auto& note : notes.first(std::min(notes.size(), kMaxTimedNotes))) {
+    if (note.fontGeneration != state->generation ||
+        note.frameOffset < cursor || note.frameOffset >= numSamples) {
+      continue;
+    }
+    renderTo(note.frameOffset);
+    applyNote(*state, makeNoteOn(note.bank, note.program, note.midiKey,
+                                note.velocity01));
+  }
+  renderTo(numSamples);
 }
 
 }  // namespace soundtable

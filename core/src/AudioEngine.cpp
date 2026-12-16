@@ -7,6 +7,7 @@
 
 #include "core/AudioGraph.h"
 #include "core/SampleplaySynth.h"
+#include "core/TransportRenderBlock.h"
 
 namespace {
 // Cutoff and resonance are nonnegative floats. Use their sign bits for
@@ -237,15 +238,17 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
     // or muted but the device is still running).
     const double bpmForTransport = static_cast<double>(
         loopGlobalBpm_.load(std::memory_order_relaxed));
+    soundtable::TransportRenderBlock transport{
+        transportBeatsInternal_, 0.0, numSamples};
     if (bpmForTransport > 0.0) {
         const double secondsPerBeat = 60.0 / bpmForTransport;
         if (secondsPerBeat > 0.0) {
             const double blockSeconds = static_cast<double>(numSamples) /
                                         sampleRate_;
-            const double beatDelta = blockSeconds / secondsPerBeat;
-            transportBeatsInternal_ += beatDelta;
+            transport.beatDelta = blockSeconds / secondsPerBeat;
         }
     }
+    transportBeatsInternal_ = transport.endBeat();
 
     transportBeatsAudio_.store(transportBeatsInternal_,
                                std::memory_order_relaxed);
