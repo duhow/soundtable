@@ -131,6 +131,10 @@ version-info:
 build:
     FROM +sync-mtimes
 
+    # Versión calculada desde los tags de git por el stage version-info:
+    # fuente única de verdad compartida con los metadatos del AppImage.
+    COPY +version-info/version.txt ./version.txt
+
     RUN --mount=type=cache,target=/root/.cache/ccache,sharing=locked \
         --mount=type=cache,target=/opt/soundtable/build,sharing=locked \
         mkdir -p build dist && \
@@ -138,6 +142,7 @@ build:
         cmake -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DSOUNDTABLE_BUILD_TESTS=OFF \
+            -DSOUNDTABLE_VERSION_STRING="$(cat ../version.txt)" \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             .. && \

@@ -1,6 +1,41 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(soundtable VERSION 0.1.0 LANGUAGES C CXX)
+# Resolve the project version before project():
+#  1. SOUNDTABLE_VERSION_STRING override, e.g. the version computed from git
+#     tags by the Earthfile version-info stage (single source of truth).
+#  2. git describe --tags when configuring from a git checkout.
+#  3. Static fallback for builds without git metadata (tarballs, subtrees).
+set(SOUNDTABLE_DEFAULT_VERSION "0.1.0")
+set(SOUNDTABLE_VERSION_STRING "" CACHE STRING "Soundtable version string")
+
+if (SOUNDTABLE_VERSION_STRING STREQUAL "")
+    find_package(Git QUIET)
+    if (GIT_FOUND AND IS_DIRECTORY "${CMAKE_SOURCE_DIR}/.git")
+        execute_process(
+            COMMAND ${GIT_EXECUTABLE} describe --tags --always --match "v*"
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+            OUTPUT_VARIABLE _soundtable_git_version
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            ERROR_QUIET)
+        if (_soundtable_git_version MATCHES "^v?[0-9]+\\.[0-9]+\\.[0-9]+")
+            string(REGEX REPLACE "^v" "" _soundtable_git_version "${_soundtable_git_version}")
+            set(SOUNDTABLE_VERSION_STRING "${_soundtable_git_version}")
+        endif()
+    endif()
+endif()
+
+if (SOUNDTABLE_VERSION_STRING STREQUAL "")
+    set(SOUNDTABLE_VERSION_STRING "${SOUNDTABLE_DEFAULT_VERSION}")
+endif()
+
+# project(VERSION) needs a dotted numeric version: keep only the base part
+# (0.1.2 out of 0.1.2-4-gabc1234); the full string stays for display.
+string(REGEX MATCH "^[0-9]+(\\.[0-9]+)*" SOUNDTABLE_VERSION_BASE "${SOUNDTABLE_VERSION_STRING}")
+if (SOUNDTABLE_VERSION_BASE STREQUAL "")
+    set(SOUNDTABLE_VERSION_BASE "${SOUNDTABLE_DEFAULT_VERSION}")
+endif()
+
+project(soundtable VERSION ${SOUNDTABLE_VERSION_BASE} LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -70,19 +105,17 @@ endif()
 
 include(CTest)
 
-# Export project version to a generated header so that core, tracker and
+# Export the resolved version to a generated header so that core, tracker and
 # tooling (e.g. AppImage metadata) can share a single source of truth.
 file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/generated")
 
-file(WRITE "${CMAKE_BINARY_DIR}/generated/soundtable_version.h" "// Generated from top-level CMakeLists.txt project version.\n"
+file(WRITE "${CMAKE_BINARY_DIR}/generated/soundtable_version.h" "// Generated from top-level CMakeLists.txt version resolution.\n"
                                           "// Do not edit manually.\n\n"
                                           "#pragma once\n\n"
                                           "#define SOUNDTABLE_VERSION_MAJOR ${PROJECT_VERSION_MAJOR}\n"
                                           "#define SOUNDTABLE_VERSION_MINOR ${PROJECT_VERSION_MINOR}\n"
                                           "#define SOUNDTABLE_VERSION_PATCH ${PROJECT_VERSION_PATCH}\n\n"
-                                          "#define SOUNDTABLE_VERSION_STRING \"${PROJECT_VERSION}\"\n")
-
-set(SOUNDTABLE_VERSION_STRING "${PROJECT_VERSION}" CACHE STRING "Soundtable version string")
+                                          "#define SOUNDTABLE_VERSION_STRING \"${SOUNDTABLE_VERSION_STRING}\"\n")
 
 
 # Path to JUCE as a submodule (expected at JUCE/)
