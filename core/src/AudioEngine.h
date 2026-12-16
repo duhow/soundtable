@@ -14,6 +14,8 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_dsp/juce_dsp.h>
 
+#include "AudioStateHandoff.h"
+#include "core/SampleplaySequencePlan.h"
 #include "core/Voices.h"
 
 namespace soundtable {
@@ -147,13 +149,21 @@ public:
 
     // SoundFont / Sampleplay integration ---------------------------------
 
-    // Associates a SoundFont2 file path with the internal
-    // SampleplaySynth instance. If FluidSynth is not available or the
-    // soundfont cannot be loaded, the call is ignored and Sampleplay
-    // notes will remain silent.
+    // Control thread: prepare a SoundFont for block-boundary adoption.
+    // Keep the previous font if the replacement cannot be loaded.
     void setSampleplaySoundfont(const std::string& path);
 
-    // Triggers a single Sampleplay note using the given bank/program
+    // Control thread: service a device-rate change and reclaim old fonts.
+    void serviceSampleplay();
+
+    // Control thread: publish resolved musical events at block boundaries.
+    void publishSampleplaySequencePlan(const soundtable::SampleplaySequencePlan& plan);
+
+    // Control thread: call after setVoice() once the UI has applied
+    // every sequencer step up to `step` to its voice parameters.
+    void setMirroredSequencerStep(std::int64_t step) noexcept;
+
+    // Queues a single Sampleplay note using the given bank/program
     // preset, MIDI key (0-127) and normalised velocity in [0,1]. The
     // note is rendered by FluidSynth and mixed with the procedural
     // oscillators.
@@ -242,15 +252,13 @@ public:
                                 int beats,
                                 std::string* outError);
 
-    // Updates the runtime parameters for a loop module:
+    // Stages control-thread parameters for a loop module:
     //   - `selectedIndex` selects which of the loaded slots [0,3] is
     //     currently audible.
     //   - `linearGain` is a per-module gain in [0,1] applied to the
     //     loop output before mixing with the rest of the engine.
     //
-    // The internal playback phase for all slots continues advancing
-    // regardless of gain so that muting a connection to the master
-    // does not pause the loops.
+    // The selected slot advances even when its output is muted.
     void setLoopModuleParams(const std::string& moduleId,
                              int selectedIndex,
                              float linearGain,
@@ -259,6 +267,10 @@ public:
                              float durationMs,
                              float releaseMs,
                              bool routeThroughFilter);
+
+    // Control thread: publish staged loop changes together and reclaim
+    // state previously retired by the callback.
+    void publishLoopChanges();
 
     // Sets the global tempo in beats per minute used to time-align
     // loop playback. Loops with a valid `beats` value will adjust
@@ -313,13 +325,6 @@ public:
         return transportBeatsAudio_.load(std::memory_order_relaxed);
     }
 
-    // Enables or disables active audio processing. When disabled and
-    // there is no pending output from previous envelopes or loops,
-    // the audio callback will simply clear the output buffers and
-    // skip all synthesis/sampling work so that CPU usage in fully
-    // idle scenes remains minimal.
-    void setProcessingActive(bool active) noexcept;
-
     // Returns the effective beat count associated with the given
     // Loop module id and slot index. This reflects the value
     // currently used by the audio engine for tempo sync, taking into
@@ -353,6 +358,19 @@ public:
     }
 
 private:
+    using DspFilter = juce::dsp::StateVariableTPTFilter<float>;
+
+    struct FilterControl {
+        static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
+
+        void publish(int mode, double cutoffHz, float q) noexcept;
+        [[nodiscard]] bool apply(double sampleRate, DspFilter& left,
+                                 DspFilter* right = nullptr);
+
+        std::atomic<std::uint64_t> requested{0};
+        std::uint64_t applied{0};  // Device preparation and render thread only.
+    };
+
     juce::AudioDeviceManager deviceManager_;
 
     // Guards the one-time shutdown path so that both an explicit
@@ -415,12 +433,7 @@ private:
         // 3 = noise. The audio callback interprets these indices per
         // voice to generate different oscillator shapes.
         std::atomic<int> waveform{0};
-        // Filter parameters controlled from the Scene. Mode is an
-        // integer selector (0 = bypass, 1 = low-pass, 2 = band-pass,
-        // 3 = high-pass).
-        std::atomic<int> filterMode{0};
-        std::atomic<double> filterCutoffHz{0.0};
-        std::atomic<float> filterQ{0.7071F};
+        FilterControl filter;
         // Envelope times configured from the Scene/UI. Units are
         // milliseconds as loaded from the Reactable .rtp envelope
         // attributes. The audio thread converts them to seconds and
@@ -468,7 +481,7 @@ private:
 
     // Per-voice state-variable filters implemented using JUCE's DSP
     // module for improved stability and sound quality.
-    juce::dsp::StateVariableTPTFilter<float> filters_[kMaxVoices]{};
+    DspFilter filters_[kMaxVoices]{};
 
     // Global Delay / Reverb FX bus state. A single instance is
     // applied to the final stereo mix when a DelayModule tangible is
@@ -526,25 +539,32 @@ private:
     // Simple per-voice RNG state used for noise waveforms.
     std::uint32_t noiseState_[kMaxVoices]{};
 
-    // High-level processing gate driven from the UI thread. When
-    // false, and once the engine has observed a full block of
-    // silence, the audio callback will short-circuit and avoid
-    // generating or sampling any audio while keeping the device
-    // initialised.
-    std::atomic<bool> processingRequested_{false};
-
-    // Sticky flag updated from the audio thread indicating whether
-    // the previous callback block produced any non-silent output.
-    // This allows release tails from envelopes, loops or Sampleplay
-    // notes to finish naturally even after the UI has marked the
-    // scene as having no active audio, and only then lets the engine
-    // enter a fully idle, low-CPU state.
-    std::atomic<bool> hasPendingOutput_{false};
+    // Audio-thread budget to age out waveform history before sleeping.
+    int waveformDrainSamples_{0};
 
     // Optional FluidSynth-based synthesiser used by Sampleplay
     // modules. Owned by the audio engine and rendered alongside the
     // procedural oscillators.
     std::unique_ptr<soundtable::SampleplaySynth> sampleplaySynth_;
+
+    struct SampleplaySchedule {
+        soundtable::SampleplaySequencePlan plan;
+        std::uint64_t fontGeneration{};
+    };
+    SampleplaySchedule publishedSampleplaySchedule_;  // Control thread.
+    soundtable::AudioStateHandoff<SampleplaySchedule> sampleplaySchedule_;
+    std::int64_t nextSampleplayGridStep_{1};  // Render thread.
+    // Oscillator step overrides applied on the audio clock. Each lasts
+    // until the UI reports it has mirrored that step into voices_.
+    struct SequencedVoiceState {
+        std::uint64_t binding{};
+        std::int64_t step{};
+        double frequencyHz{};
+        float gain{-1.0F};
+    };
+    std::array<SequencedVoiceState, kMaxVoices> sequencedVoices_{};  // Render thread.
+    std::atomic<std::int64_t> mirroredSequencerStep_{0};
+    std::atomic<bool> sampleplayScheduleOverflow_{false};
 
     // Scratch buffers used to pull stereo audio from SampleplaySynth
     // before mixing it with the oscillator voices.
@@ -564,11 +584,9 @@ private:
     static constexpr int kNumBusFilters = 2;
 
     struct BusFilterState {
-        std::atomic<int> mode{0};
-        std::atomic<double> cutoffHz{0.0};
-        std::atomic<float> q{0.7071F};
-        juce::dsp::StateVariableTPTFilter<float> filterL{};
-        juce::dsp::StateVariableTPTFilter<float> filterR{};
+        FilterControl control;
+        DspFilter filterL{};
+        DspFilter filterR{};
     };
 
     BusFilterState busFilters_[kNumBusFilters]{};
@@ -598,149 +616,52 @@ private:
     };
 
     struct LoopSample {
-        std::shared_ptr<LoopSharedBuffer> buffer;
+        std::shared_ptr<const LoopSharedBuffer> buffer;
         int beats{0};
     };
 
-    struct LoopInstance {
-        // Per-slot decoded audio; typically up to 4 entries.
+    struct LoopParams {
+        int selectedIndex{0};
+        float gain{0.0F};
+        // The current envelope uses attack/release; preserve all controls
+        // from the scene for future ADSR use.
+        float attackMs{0.0F};
+        float decayMs{0.0F};
+        float durationMs{0.0F};
+        float releaseMs{0.0F};
+        int visualWaveformIndex{-1};
+        bool routeThroughFilter{false};
+
+        bool operator==(const LoopParams&) const = default;
+    };
+
+    struct LoopConfig {
         std::vector<LoopSample> slots;
-        // Shared playback position per slot, in source frames. Only
-        // touched on the audio thread.
+        LoopParams params;
+    };
+
+    struct LoopPlayback {
+        // Source frame positions, pre-sized by the publisher. After
+        // adoption all playback fields belong to the render thread.
         std::vector<double> readPositions;
-        // Last slot index whose playback position was aligned on the
-        // audio thread. Used to detect when the selected slot changes
-        // so that we can derive a new read position from the global
-        // loop beat counter.
         int lastSelectedIndexForPlayback{-1};
-        // Index of the currently audible slot.
-        std::atomic<int> selectedIndex{0};
-        // Linear gain in [0,1] applied to the selected slot.
-        std::atomic<float> gain{0.0F};
-
-        // Simple AR-style envelope configuration (milliseconds) and
-        // runtime state used to smooth gain changes for Loop
-        // modules. For now we use attack/release only; decay and
-        // duration are kept for future refinement when modelling the
-        // full ADSR from Reactable.
-        std::atomic<float> attackMs{0.0F};
-        std::atomic<float> decayMs{0.0F};
-        std::atomic<float> durationMs{0.0F};
-        std::atomic<float> releaseMs{0.0F};
-
         EnvelopePhase envPhase{EnvelopePhase::kIdle};
         double envValue{0.0};
         double envTimeInPhase{0.0};
         double prevTargetGain{0.0};
-
-        // Index into the visual loop waveform slots used solely for
-        // visualisation. Managed from the UI thread when
-        // `setLoopModuleParams` is called and consumed on the audio
-        // thread via the snapshot map.
-        int visualWaveformIndex{-1};
-
-        // When true, this Loop instance is considered upstream of the
-        // global Loop bus filter. Its audio contribution is routed
-        // through the Loop bus (and thus affected by the selected
-        // Filter module) instead of being mixed directly into the
-        // master output. Controlled from the UI thread according to
-        // active Loop → Filter connections.
-        std::atomic<bool> routeThroughFilter{false};
-
-        LoopInstance() = default;
-
-        // Custom copy constructor/assignment to allow the container of
-        // LoopInstance to be copied even though std::atomic is not
-        // copy-constructible by default.
-        LoopInstance(const LoopInstance& other)
-        {
-            slots = other.slots;
-            readPositions = other.readPositions;
-            lastSelectedIndexForPlayback =
-                other.lastSelectedIndexForPlayback;
-            selectedIndex.store(
-                other.selectedIndex.load(std::memory_order_relaxed),
-                std::memory_order_relaxed);
-            gain.store(other.gain.load(std::memory_order_relaxed),
-                       std::memory_order_relaxed);
-            visualWaveformIndex = other.visualWaveformIndex;
-            routeThroughFilter.store(
-                other.routeThroughFilter.load(
-                    std::memory_order_relaxed),
-                std::memory_order_relaxed);
-        }
-
-        LoopInstance& operator=(const LoopInstance& other)
-        {
-            if (this != &other) {
-                slots = other.slots;
-                readPositions = other.readPositions;
-                lastSelectedIndexForPlayback =
-                    other.lastSelectedIndexForPlayback;
-                selectedIndex.store(
-                    other.selectedIndex.load(std::memory_order_relaxed),
-                    std::memory_order_relaxed);
-                gain.store(
-                    other.gain.load(std::memory_order_relaxed),
-                    std::memory_order_relaxed);
-                visualWaveformIndex = other.visualWaveformIndex;
-                routeThroughFilter.store(
-                    other.routeThroughFilter.load(
-                        std::memory_order_relaxed),
-                    std::memory_order_relaxed);
-            }
-            return *this;
-        }
-
-        LoopInstance(LoopInstance&& other) noexcept
-        {
-            slots = std::move(other.slots);
-            readPositions = std::move(other.readPositions);
-            lastSelectedIndexForPlayback =
-                other.lastSelectedIndexForPlayback;
-            selectedIndex.store(
-                other.selectedIndex.load(std::memory_order_relaxed),
-                std::memory_order_relaxed);
-            gain.store(other.gain.load(std::memory_order_relaxed),
-                       std::memory_order_relaxed);
-            visualWaveformIndex = other.visualWaveformIndex;
-            routeThroughFilter.store(
-                other.routeThroughFilter.load(
-                    std::memory_order_relaxed),
-                std::memory_order_relaxed);
-        }
-
-        LoopInstance& operator=(LoopInstance&& other) noexcept
-        {
-            if (this != &other) {
-                slots = std::move(other.slots);
-                readPositions = std::move(other.readPositions);
-                lastSelectedIndexForPlayback =
-                    other.lastSelectedIndexForPlayback;
-                selectedIndex.store(
-                    other.selectedIndex.load(std::memory_order_relaxed),
-                    std::memory_order_relaxed);
-                gain.store(
-                    other.gain.load(std::memory_order_relaxed),
-                    std::memory_order_relaxed);
-                visualWaveformIndex = other.visualWaveformIndex;
-                routeThroughFilter.store(
-                    other.routeThroughFilter.load(
-                        std::memory_order_relaxed),
-                    std::memory_order_relaxed);
-            }
-            return *this;
-        }
     };
 
-    // Mutable map updated from the UI thread when loop samples are
-    // loaded or their parameters change.
-    std::unordered_map<std::string, LoopInstance> loopModules_;
+    struct RenderLoop {
+        LoopConfig config;
+        LoopPlayback playback;
+    };
 
-    // Snapshot pointer used by the audio thread for lock-free
-    // iteration over loop instances.
-    std::shared_ptr<std::unordered_map<std::string, LoopInstance>>
-        loopModulesSnapshot_;
+    using RenderLoops = std::unordered_map<std::string, RenderLoop>;
+    static void transferLoopPlayback(RenderLoops& next,
+                                     const RenderLoops& previous) noexcept;
+    std::unordered_map<std::string, LoopConfig> loopModules_; // Control thread.
+    bool loopChangesPending_{false};
+    soundtable::AudioStateHandoff<RenderLoops> renderLoops_;
 
     // Global tempo in BPM used for approximate loop sync.
     std::atomic<float> loopGlobalBpm_{120.0F};

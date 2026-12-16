@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -25,6 +27,7 @@ class LoopModule;
 #include "TrackingOscReceiver.h"
 #include "core/AudioGraph.h"
 #include "core/Scene.h"
+#include "core/SampleplaySequencePlan.h"
 
 class MainComponent : public juce::Component, public juce::Timer {
 public:
@@ -65,16 +68,11 @@ public:
 
     void updateSequencerAndPulses(
         const std::vector<soundtable::AudioGraph::Edge>& graphEdges,
-        const std::vector<soundtable::AudioGraph::Edge>& audioEdges,
-        float globalVolumeGain,
-        double nowSeconds,
         double dt);
 
     void runSequencerStep(
         int stepIndex,
-        const std::vector<soundtable::AudioGraph::Edge>& graphEdges,
-        const std::vector<soundtable::AudioGraph::Edge>& audioEdges,
-        float globalVolumeGain);
+        const std::vector<soundtable::AudioGraph::Edge>& graphEdges);
 
 private:
     struct GeometryCache {
@@ -120,6 +118,7 @@ private:
     // query a simple attribute instead of re-evaluating the
     // geometry every time.
     void refreshInsideMusicAreaFlags();
+    void reconcileSpatialRouting();
 
     // Compute whether a given object lies inside the current
     // musical area based on the component bounds. This does not
@@ -205,18 +204,22 @@ private:
     // detect new collision events as objects move.
     std::unordered_set<std::string> activeHardlinkCollisions_;
 
-    // Flag used to avoid mutating the initial hardlink topology on
-    // session load: the first time we evaluate collisions we only
-    // populate activeHardlinkCollisions_ without toggling, so that
-    // modules that start already near each other (or near the centre
-    // master) do not immediately change their hardlink state.
-    bool hardlinkCollisionsInitialised_{false};
-
     // Module-level pairs for which an existing dynamic connection has been
     // temporarily promoted to a hardlink. When the hardlink is toggled
     // off again, these pairs restore their original non-hardlink
     // connection instead of removing it entirely.
     std::unordered_set<std::string> promotedHardlinkPairs_;
+
+    std::optional<std::uint64_t> audioGraphRevision_;
+    std::optional<std::uint64_t> musicAreaRevision_;
+
+    struct SpatialRoutingInputs {
+        std::uint64_t geometry;
+        std::uint64_t topology;
+        juce::Rectangle<int> bounds;
+        bool operator==(const SpatialRoutingInputs&) const = default;
+    };
+    std::optional<SpatialRoutingInputs> spatialRoutingInputs_;
 
     // Transport / tempo visualisation.
     float bpm_{120.0F};
@@ -381,6 +384,18 @@ private:
     // module). This lets the paint code fetch a module-specific
     // waveform instead of relying on the global mix only.
     std::unordered_map<std::string, int> moduleVoiceIndex_;
+    // Level inputs of each oscillator voice from the last routing pass,
+    // so sequencer gain steps can be resolved on the audio thread.
+    struct OscillatorVoiceRoute {
+        std::string moduleId;
+        bool controlsGain{false};
+        float baseLevel{0.0F};
+        float levelRange{0.0F};
+        float userGain{0.0F};
+        float outputScale{0.0F};
+    };
+    static constexpr std::size_t kOscillatorVoiceSlots = 16;  // AudioEngine::kMaxVoices
+    std::array<OscillatorVoiceRoute, kOscillatorVoiceSlots> oscillatorVoiceRoutes_;
 
     // Ids of the Filter modules currently driving the global
     // Sampleplay and Loop buses, as resolved by the audio routing
@@ -657,11 +672,12 @@ private:
     void toggleHardlinkBetweenObjects(std::int64_t objectIdA,
                                       std::int64_t objectIdB);
 
-    // Trigger Sampleplay notes (via FluidSynth in AudioEngine) on
-    // every beat of the global tempo. `strongBeat` is true on the
-    // downbeat of each 4-beat bar and can be used to slightly accent
-    // the velocity.
-    void triggerSampleplayNotesOnBeat(bool strongBeat);
+    // Prepare numeric beat and sequencer notes; dispatch belongs to audio.
+    void prepareSampleplaySchedule(
+        const std::vector<soundtable::AudioGraph::Edge>& graphEdges,
+        const std::vector<soundtable::AudioGraph::Edge>& audioEdges,
+        const GeometryCache& geometry, float globalVolumeGain);
+    soundtable::SampleplaySequencePlan sampleplayPlanScratch_;
 
     // Mark the Sampleplay instrument label for a given module id as
     // recently active so that the UI keeps it visible and restarts

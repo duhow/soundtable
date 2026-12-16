@@ -114,6 +114,10 @@ struct EnvelopeAnalysis {
 
 void MainComponent::refreshInsideMusicAreaFlags()
 {
+    if (musicAreaRevision_ == scene_.geometry_revision()) {
+        return;
+    }
+
     // Take a snapshot so we can upsert safely while iterating.
     const auto objectsSnapshot = scene_.objects();
     for (const auto& [id, obj] : objectsSnapshot) {
@@ -131,6 +135,7 @@ void MainComponent::refreshInsideMusicAreaFlags()
         updated.set_inside_music_area(inside);
         scene_.UpsertObject(updated);
     }
+    musicAreaRevision_ = scene_.geometry_revision();
 }
 
 void MainComponent::toggleHardlinkBetweenObjects(
@@ -138,12 +143,6 @@ void MainComponent::toggleHardlinkBetweenObjects(
 {
     const auto& objects = scene_.objects();
     const auto& modules = scene_.modules();
-
-    // Keep the engine's internal logical audio graph in sync with
-    // the current Scene so that audio-side structures (such as
-    // future DSP routing and visual voice mapping) can reason about
-    // modules and typed connections without re-parsing the Scene.
-    audioEngine_.rebuildAudioGraphFromScene(scene_);
 
     const auto itA = objects.find(objectIdA);
     const auto itB = objects.find(objectIdB);
@@ -217,146 +216,217 @@ void MainComponent::toggleHardlinkBetweenObjects(
     (void)scene_.AddConnection(connection);
 }
 
-void MainComponent::triggerSampleplayNotesOnBeat(const bool strongBeat)
+void MainComponent::prepareSampleplaySchedule(
+    const std::vector<soundtable::AudioGraph::Edge>& graphEdges,
+    const std::vector<soundtable::AudioGraph::Edge>& audioEdges,
+    const GeometryCache& geometry, const float globalVolumeGain)
 {
     const auto& objects = scene_.objects();
     const auto& modules = scene_.modules();
-
-    // Global master volume derived from the Volume module, if present.
-    float globalVolumeParam = 1.0F;
-    for (const auto& [id, modulePtr] : modules) {
-        if (modulePtr == nullptr) {
-            continue;
-        }
-
-        const auto* volumeModule =
-            dynamic_cast<const soundtable::VolumeModule*>(modulePtr.get());
-        if (volumeModule != nullptr) {
-            globalVolumeParam =
-                volumeModule->GetParameterOrDefault("volume", 0.9F);
-            break;
-        }
+    auto& plan = sampleplayPlanScratch_;
+    plan.beat.clear();
+    plan.strongBeat.clear();
+    for (auto& step : plan.steps) {
+        step.clear();
     }
+    const auto connectionMuted = [&](const soundtable::AudioGraph::Edge& edge) {
+        const soundtable::Connection connection{
+            edge.from_module_id, edge.from_port_name, edge.to_module_id,
+            edge.to_port_name, edge.is_hardlink};
+        return mutedConnections_.contains(makeConnectionKey(connection));
+    };
+    const auto objectForModule = [&](const std::string& id)
+        -> const soundtable::ObjectInstance* {
+        const auto trackingId = geometry.moduleToObjectId.find(id);
+        if (trackingId == geometry.moduleToObjectId.end()) {
+            return nullptr;
+        }
+        const auto object = objects.find(trackingId->second);
+        return object != objects.end() ? &object->second : nullptr;
+    };
 
-    float globalVolumeGain = 1.0F;
-    if (globalVolumeParam <= 0.0F) {
-        globalVolumeGain = 0.0F;
-    } else if (globalVolumeParam < 1.0F) {
-        const float db = -40.0F * (1.0F - globalVolumeParam);
-        const float linear = std::pow(10.0F, db / 20.0F);
-        globalVolumeGain = linear;
-    }
-
-    for (const auto& [objId, obj] : objects) {
-        const auto modIt = modules.find(obj.logical_id());
-        if (modIt == modules.end() || modIt->second == nullptr) {
+    // Oscillator steps: mirror runSequencerStep, resolved per voice slot.
+    plan.oscillators.clear();
+    for (std::size_t v = 0; v < oscillatorVoiceRoutes_.size(); ++v) {
+        const auto& route = oscillatorVoiceRoutes_[v];
+        if (route.moduleId.empty()) {
             continue;
         }
-
-        const auto* module = modIt->second.get();
-        const auto* sampleModule =
-            dynamic_cast<const soundtable::SampleplayModule*>(module);
-        if (sampleModule == nullptr) {
-            continue;
-        }
-
-        if (!isInsideMusicArea(obj)) {
-            continue;
-        }
-
-        // Treat the Sampleplay module as muted when all its
-        // effective routes to the master Output (MASTER_OUTPUT_ID)
-        // are muted at connection level. This is driven by the
-        // implicit module -> MASTER_OUTPUT_ID connection created by
-        // the loader.
-        bool mutedToMaster = false;
-        {
-            bool hasMasterRoute = false;
-            bool masterRouteMuted = true;
-
-            const auto audioEdges =
-                audioEngine_.audioGraph().audio_edges();
-
-            for (const auto& edge : audioEdges) {
-                if (edge.from_module_id != module->id() ||
-                    edge.to_module_id != soundtable::MASTER_OUTPUT_ID) {
+        soundtable::OscillatorVoiceSequence sequence{
+            static_cast<int>(v), std::hash<std::string>{}(route.moduleId) | 1U,
+            route.controlsGain, route.baseLevel, route.levelRange,
+            route.userGain, route.outputScale};
+        const auto trigger = moduleVoiceIndex_.find(route.moduleId);
+        const bool triggersVoice = trigger != moduleVoiceIndex_.end() &&
+            trigger->second == static_cast<int>(v);
+        bool sequenced = false;
+        for (const auto& [id, module] : modules) {
+            const auto* sequencer =
+                dynamic_cast<const soundtable::SequencerModule*>(module.get());
+            const auto* from = sequencer != nullptr ? objectForModule(id) : nullptr;
+            const auto presetIndex = sequencer != nullptr ? sequencer->current_preset() : -1;
+            if (from == nullptr || !isInsideMusicArea(*from) || presetIndex < 0 ||
+                presetIndex >= soundtable::SequencerModule::kNumPresets) {
+                continue;
+            }
+            const auto& preset = sequencer->preset(presetIndex);
+            for (const auto& edge : graphEdges) {
+                if (edge.from_module_id != id || edge.to_module_id != route.moduleId) {
                     continue;
                 }
+                const auto found = modules.find(edge.to_module_id);
+                const auto* osc = found == modules.end() ? nullptr
+                    : dynamic_cast<const soundtable::OscillatorModule*>(found->second.get());
+                if (osc == nullptr) {
+                    continue;
+                }
+                const auto* to = objectForModule(edge.to_module_id);
+                const bool active = to != nullptr && isInsideMusicArea(*to) &&
+                    (edge.is_hardlink || isConnectionGeometricallyActive(*from, *to)) &&
+                    !connectionMuted(edge);
+                for (std::size_t step = 0; step < sequence.steps.size(); ++step) {
+                    const auto& event = preset.steps[step];
+                    auto& action = sequence.steps[step];
+                    if (!event.enabled) {
+                        // Disabled steps silence every connected oscillator.
+                        if (sequencerControlsVolume_) {
+                            action.gain = 0.0F;
+                            sequenced = true;
+                        }
+                        continue;
+                    }
+                    if (!active) {
+                        continue;
+                    }
+                    sequenced = true;
+                    if (sequencer->version() >= 2 && osc->frequency_range_hz() > 0.0) {
+                        const auto pitch = juce::jlimit(0, 127, event.pitch);
+                        const double targetHz =
+                            440.0 * std::pow(2.0, (pitch - 69.0) / 12.0);
+                        const auto norm = juce::jlimit(0.0F, 1.0F, static_cast<float>(
+                            (targetHz - osc->base_frequency_hz()) / osc->frequency_range_hz()));
+                        action.frequencyHz = osc->base_frequency_hz() +
+                            osc->frequency_range_hz() * static_cast<double>(norm);
+                    }
+                    if (sequencerControlsVolume_) {
+                        action.gain = juce::jlimit(0.0F, 1.0F, event.velocity01);
+                    }
+                    action.trigger = action.trigger || triggersVoice;
+                }
+            }
+        }
+        if (sequenced) {
+            plan.oscillators.push_back(sequence);
+        }
+    }
 
-                hasMasterRoute = true;
-
-                soundtable::Connection conn{edge.from_module_id,
-                                         edge.from_port_name,
-                                         edge.to_module_id,
-                                         edge.to_port_name,
-                                         edge.is_hardlink};
-
-                const std::string key = makeConnectionKey(conn);
-                const bool connIsMuted =
-                    mutedConnections_.find(key) !=
-                    mutedConnections_.end();
-                if (!connIsMuted) {
-                    masterRouteMuted = false;
+    if (globalVolumeGain <= 0.0F) {
+        audioEngine_.publishSampleplaySequencePlan(plan);
+        return;
+    }
+    const auto noteForModule = [&](const soundtable::SampleplayModule& sample)
+        -> std::optional<soundtable::SampleplaySequenceNote> {
+        bool mutedToMaster = false;
+        for (const auto& edge : audioEdges) {
+            if (edge.from_module_id == sample.id() &&
+                edge.to_module_id == soundtable::MASTER_OUTPUT_ID) {
+                mutedToMaster = connectionMuted(edge);
+                if (!mutedToMaster) {
                     break;
                 }
             }
-
-            mutedToMaster = hasMasterRoute && masterRouteMuted;
         }
-
-        if (mutedToMaster) {
-            continue;
-        }
-
-        const auto* activeInst = sampleModule->active_instrument();
+        const auto* activeInst = sample.active_instrument();
         if (activeInst == nullptr) {
+            return std::nullopt;
+        }
+        const float amp = sample.GetParameterOrDefault("amp", 1.0F);
+        const float velocity =
+            (sample.base_level() + sample.level_range() * amp) * globalVolumeGain;
+        if (mutedToMaster || amp <= 0.0F || velocity <= 0.0F) {
+            return std::nullopt;
+        }
+        const float midi = sample.GetParameterOrDefault("midifreq", 87.0F);
+        const auto midiKey = juce::jlimit(0, 127, static_cast<int>(std::floor(midi)));
+        return soundtable::SampleplaySequenceNote{
+            sample.id(), activeInst->bank, activeInst->program, midiKey, velocity};
+    };
+
+    for (const auto& [id, object] : objects) {
+        if (!isInsideMusicArea(object)) {
             continue;
         }
-
-        // Derive MIDI note from the `midifreq` parameter. When used
-        // on Sampleplay modules, `midifreq` may be integer or
-        // fractional; we explicitly floor the value so that
-        // midifreq=59.9 sigue disparando la nota 59, respetando la
-        // semántica de nota MIDI entera.
-        const float midiNote = sampleModule->GetParameterOrDefault(
-            "midifreq", 87.0F);
-        const int midiKey = juce::jlimit(
-            0, 127,
-            static_cast<int>(std::floor(static_cast<double>(midiNote))));
-
-        const float ampParam = sampleModule->GetParameterOrDefault(
-            "amp", 1.0F);
-        if (ampParam <= 0.0F) {
+        const auto found = modules.find(object.logical_id());
+        const auto* sample = found == modules.end() ? nullptr
+            : dynamic_cast<const soundtable::SampleplayModule*>(found->second.get());
+        if (sample == nullptr) {
             continue;
         }
-
-        const float baseLevel = sampleModule->base_level();
-        const float extra = sampleModule->level_range() * ampParam;
-        float chainLevel =
-            (ampParam <= 0.0F) ? 0.0F : (baseLevel + extra);
-
-        // Apply master volume and a small accent on strong beats.
-        float velocity01 = chainLevel * globalVolumeGain;
-        if (strongBeat) {
-            velocity01 *= 1.1F;
+        if (auto note = noteForModule(*sample)) {
+            const auto velocity = note->velocity01;
+            note->velocity01 = juce::jlimit(0.0F, 1.0F, velocity);
+            plan.beat.push_back(*note);
+            note->velocity01 = juce::jlimit(0.0F, 1.0F, velocity * 1.1F);
+            plan.strongBeat.push_back(std::move(*note));
         }
-
-        if (velocity01 <= 0.0F) {
-            continue;
-        }
-
-        velocity01 = juce::jlimit(0.0F, 1.0F, velocity01);
-
-        audioEngine_.triggerSampleplayNote(activeInst->bank,
-                                           activeInst->program,
-                                           midiKey, velocity01);
-
-        // Mark the module as carrying audio for visual purposes so
-        // its connections can be highlighted, even though the
-        // underlying waveform comes from FluidSynth rather than the
-        // internal oscillators.
-        modulesWithActiveAudio_.insert(sampleModule->id());
     }
+
+    if (!plan.beat.empty()) {
+        static_assert(soundtable::SampleplaySequencePlan::kStepsPerBar ==
+                      soundtable::SequencerPreset::kNumSteps);
+        for (const auto& [id, module] : modules) {
+            const auto* sequencer =
+                dynamic_cast<const soundtable::SequencerModule*>(module.get());
+            if (sequencer == nullptr) {
+                continue;
+            }
+            const auto* from = objectForModule(id);
+            const auto presetIndex = sequencer->current_preset();
+            if (from == nullptr || !isInsideMusicArea(*from) ||
+                presetIndex < 0 || presetIndex >= soundtable::SequencerModule::kNumPresets) {
+                continue;
+            }
+            const auto& preset = sequencer->preset(presetIndex);
+            for (const auto& edge : graphEdges) {
+                if (edge.from_module_id != id || connectionMuted(edge)) {
+                    continue;
+                }
+                const auto* to = objectForModule(edge.to_module_id);
+                if (to == nullptr || !isInsideMusicArea(*to) ||
+                    (!edge.is_hardlink && !isConnectionGeometricallyActive(*from, *to))) {
+                    continue;
+                }
+                const auto found = modules.find(edge.to_module_id);
+                const auto* sample = found == modules.end() ? nullptr
+                    : dynamic_cast<const soundtable::SampleplayModule*>(found->second.get());
+                if (sample == nullptr) {
+                    continue;
+                }
+                const auto base = noteForModule(*sample);
+                if (!base) {
+                    continue;
+                }
+                for (std::size_t step = 0; step < plan.steps.size(); ++step) {
+                    const auto& event = preset.steps[step];
+                    if (!event.enabled) {
+                        continue;
+                    }
+                    auto note = *base;
+                    if (sequencer->version() != 1) {
+                        note.midiKey = juce::jlimit(0, 127, event.pitch);
+                    }
+                    const auto stepVelocity = sequencerControlsVolume_
+                        ? juce::jlimit(0.0F, 1.0F, event.velocity01) : 1.0F;
+                    note.velocity01 =
+                        juce::jlimit(0.0F, 1.0F, note.velocity01 * stepVelocity);
+                    if (note.velocity01 > 0.0F) {
+                        plan.steps[step].push_back(std::move(note));
+                    }
+                }
+            }
+        }
+    }
+    audioEngine_.publishSampleplaySequencePlan(plan);
 }
 
 void MainComponent::updateConnectionVisualSources()
@@ -811,9 +881,7 @@ void MainComponent::updateRotationDrivenControllers(
 
 void MainComponent::runSequencerStep(
     const int stepIndex,
-    const std::vector<soundtable::AudioGraph::Edge>& graphEdges,
-    const std::vector<soundtable::AudioGraph::Edge>& audioEdges,
-    const float globalVolumeGain)
+    const std::vector<soundtable::AudioGraph::Edge>& graphEdges)
 {
     const auto& modulesLocal = scene_.modules();
     const auto& objectsLocal = scene_.objects();
@@ -905,9 +973,8 @@ void MainComponent::runSequencerStep(
             continue;
         }
 
-        // For each Sequencer, walk outgoing connections and drive
-        // downstream modules that can consume what the Sequencer
-        // produces (Sampleplay/Oscillator for ahora).
+        // Sampleplay events are compiled separately; this UI path
+        // currently drives only oscillator steps.
         for (const auto& edge : graphEdges) {
             if (edge.from_module_id != id) {
                 continue;
@@ -966,105 +1033,6 @@ void MainComponent::runSequencerStep(
             noteEvent.timeBeats = transportBeats_;
             noteEvent.is_note_on = true;
 
-            if (const auto* sampleModule =
-                    dynamic_cast<const soundtable::SampleplayModule*>(
-                        dstModule)) {
-                bool dstMutedToMaster = false;
-                {
-                    bool hasMasterRoute = false;
-                    bool masterRouteMuted = true;
-
-                    for (const auto& aedge : audioEdges) {
-                        if (aedge.from_module_id !=
-                                sampleModule->id() ||
-                            aedge.to_module_id !=
-                                soundtable::MASTER_OUTPUT_ID) {
-                            continue;
-                        }
-
-                        hasMasterRoute = true;
-
-                        soundtable::Connection mconn{
-                            aedge.from_module_id,
-                            aedge.from_port_name,
-                            aedge.to_module_id,
-                            aedge.to_port_name,
-                            aedge.is_hardlink};
-
-                        const std::string mkey =
-                            makeConnectionKey(mconn);
-                        const bool connIsMuted =
-                            mutedConnections_.find(mkey) !=
-                            mutedConnections_.end();
-                        if (!connIsMuted) {
-                            masterRouteMuted = false;
-                            break;
-                        }
-                    }
-
-                    dstMutedToMaster =
-                        hasMasterRoute && masterRouteMuted;
-                }
-
-                if (dstMutedToMaster) {
-                    continue;
-                }
-                const auto* activeInst =
-                    sampleModule->active_instrument();
-                if (activeInst == nullptr) {
-                    continue;
-                }
-
-                const float ampParam =
-                    sampleModule->GetParameterOrDefault(
-                        "amp", 1.0F);
-                if (ampParam <= 0.0F) {
-                    continue;
-                }
-
-                const float baseLevel = sampleModule->base_level();
-                const float extra =
-                    sampleModule->level_range() * ampParam;
-                float chainLevel =
-                    (ampParam <= 0.0F)
-                        ? 0.0F
-                        : (baseLevel + extra);
-
-                const float stepVelocity =
-                    sequencerControlsVolume_
-                        ? noteEvent.velocity01
-                        : 1.0F;
-
-                float effectiveVelocity =
-                    chainLevel * globalVolumeGain *
-                    stepVelocity;
-                if (effectiveVelocity <= 0.0F) {
-                    continue;
-                }
-
-                effectiveVelocity = juce::jlimit(0.0F, 1.0F,
-                                                 effectiveVelocity);
-
-                int midiKey = noteEvent.note;
-                if (seqVersion == 1) {
-                    const float midiNote =
-                        sampleModule->GetParameterOrDefault(
-                            "midifreq", 87.0F);
-                    midiKey = juce::jlimit(
-                        0, 127,
-                        static_cast<int>(std::floor(
-                            static_cast<double>(midiNote))));
-                }
-
-                audioEngine_.triggerSampleplayNote(
-                    activeInst->bank, activeInst->program,
-                    midiKey, effectiveVelocity);
-
-                modulesWithActiveAudio_.insert(
-                    sampleModule->id());
-                continue;
-            }
-
             if (auto* oscModule =
                     dynamic_cast<soundtable::OscillatorModule*>(
                         dstModule)) {
@@ -1098,16 +1066,8 @@ void MainComponent::runSequencerStep(
                         gainFactor;
                 }
 
-                const auto voiceIt =
-                    moduleVoiceIndex_.find(oscModule->id());
-                if (voiceIt != moduleVoiceIndex_.end()) {
-                    const int voiceIndex = voiceIt->second;
-                    if (voiceIndex >= 0 &&
-                        voiceIndex < AudioEngine::kMaxVoices) {
-                        audioEngine_.triggerVoiceEnvelope(
-                            voiceIndex);
-                    }
-                }
+                // The audio callback retriggers the envelope on the
+                // step's frame; this path only mirrors parameters.
             }
         }
     }
@@ -1115,11 +1075,14 @@ void MainComponent::runSequencerStep(
 
 void MainComponent::updateSequencerAndPulses(
     const std::vector<soundtable::AudioGraph::Edge>& graphEdges,
-    const std::vector<soundtable::AudioGraph::Edge>& audioEdges,
-    const float globalVolumeGain,
-    const double nowSeconds,
     const double dt)
 {
+    const auto highlightSampleplay = [&](const auto& notes) {
+        for (const auto& note : notes) {
+            modulesWithActiveAudio_.insert(note.targetId);
+        }
+    };
+
     // Age existing pulses and remove the ones that have fully faded.
     constexpr double pulseLifetimeSeconds = 0.35;
     const float ageStep =
@@ -1168,7 +1131,8 @@ void MainComponent::updateSequencerAndPulses(
 
             if (isQuarterStep) {
                 pulses_.push_back(Pulse{0.0F, strong});
-                triggerSampleplayNotesOnBeat(strong);
+                highlightSampleplay(strong ? sampleplayPlanScratch_.strongBeat
+                                           : sampleplayPlanScratch_.beat);
             }
         }
         lastPulseStep_ = pulseStepNow;
@@ -1200,8 +1164,9 @@ void MainComponent::updateSequencerAndPulses(
                     s % static_cast<std::int64_t>(
                             audioStepsPerBar));
                 sequencerAudioStep_ = stepIndex;
-                runSequencerStep(stepIndex, graphEdges,
-                                 audioEdges, globalVolumeGain);
+                runSequencerStep(stepIndex, graphEdges);
+                highlightSampleplay(sampleplayPlanScratch_.steps[
+                    static_cast<std::size_t>(stepIndex)]);
             }
 
             sequencerAudioStepCounter_ = newStepCounter;
@@ -1213,8 +1178,9 @@ void MainComponent::updateSequencerAndPulses(
                  audioStepsPerBar) %
                 audioStepsPerBar);
             sequencerAudioStep_ = stepIndex;
-            runSequencerStep(stepIndex, graphEdges, audioEdges,
-                             globalVolumeGain);
+            runSequencerStep(stepIndex, graphEdges);
+            highlightSampleplay(sampleplayPlanScratch_.steps[
+                static_cast<std::size_t>(stepIndex)]);
         }
     }
 
@@ -1254,30 +1220,23 @@ MainComponent::GeometryCache MainComponent::buildGeometryCache() const
     return cache;
 }
 
-void MainComponent::timerCallback()
+void MainComponent::reconcileSpatialRouting()
 {
-    // Keep the per-object inside-music-area flag in sync with the
-    // current component bounds and object positions before running
-    // any audio or visual mapping for this tick.
-    refreshInsideMusicAreaFlags();
+    const SpatialRoutingInputs inputs{
+        scene_.geometry_revision(), scene_.topology_revision(), getLocalBounds()};
+    if (inputs.bounds.isEmpty() || spatialRoutingInputs_ == inputs) {
+        return;
+    }
 
-    // Map scene state to audio parameters using AudioModule metadata.
-    // Multiple generator modules can be active at once; we map each
-    // active generator to an independent AudioEngine voice so that
-    // multiple oscillators can sound simultaneously.
     const auto& objects = scene_.objects();
     const auto& modules = scene_.modules();
-
-    std::unordered_map<std::int64_t, float> rotationDeltaDegrees;
-    rotationTrackingUpdate(&rotationDeltaDegrees);
-
-    updateRotationDrivenControllers(objects, modules, rotationDeltaDegrees);
+    const auto& previous = spatialRoutingInputs_;
 
     // ------------------------------------------------------------------
     // Hardlink maintenance and collision-based toggling.
     // ------------------------------------------------------------------
     {
-        const auto bounds = getLocalBounds().toFloat();
+        const auto bounds = inputs.bounds.toFloat();
         // Virtual collision radius used to trigger hardlinks. We treat
         // nodes as if they had radius 30 px and require at least 4 px of
         // overlap between those virtual circles before considering it a
@@ -1285,6 +1244,21 @@ void MainComponent::timerCallback()
         const float collisionRadius = 30.0F;
         const float maxDist = 2.0F * collisionRadius - 4.0F;  // >=4 px overlap
         const float maxDistSq = maxDist * maxDist;
+
+        const bool resized = previous && previous->bounds != inputs.bounds;
+        const auto scaleRatio = resized
+            ? static_cast<float>(std::min(previous->bounds.getWidth(),
+                                           previous->bounds.getHeight())) /
+              static_cast<float>(std::min(inputs.bounds.getWidth(),
+                                           inputs.bounds.getHeight()))
+            : 1.0F;
+        const auto canToggleContact = [&](const float distSq) {
+            // Seed on first layout. On resize, require real movement and
+            // a contact that would also occur at the previous table scale.
+            return previous && (!resized ||
+                (inputs.geometry != previous->geometry &&
+                 distSq * scaleRatio * scaleRatio <= maxDistSq));
+        };
 
         // Objects currently inside the musical area along with their
         // screen-space positions so that both module↔module and
@@ -1359,16 +1333,10 @@ void MainComponent::timerCallback()
 
                 if (activeHardlinkCollisions_.find(pairKey) ==
                     activeHardlinkCollisions_.end()) {
-                    // On first evaluation after loading a session we
-                    // only seed the collision set so that existing
-                    // hardlinks are preserved; subsequent re-contacts
-                    // after separation will toggle as usual.
-                    if (!hardlinkCollisionsInitialised_) {
-                        activeHardlinkCollisions_.insert(pairKey);
-                    } else {
+                    if (canToggleContact(distSq)) {
                         toggleHardlinkBetweenObjects(entryA.id, entryB.id);
-                        activeHardlinkCollisions_.insert(pairKey);
                     }
+                    activeHardlinkCollisions_.insert(pairKey);
                 }
             }
         }
@@ -1409,13 +1377,11 @@ void MainComponent::timerCallback()
 
                 if (activeHardlinkCollisions_.find(pairKey) ==
                     activeHardlinkCollisions_.end()) {
-                    if (!hardlinkCollisionsInitialised_) {
-                        activeHardlinkCollisions_.insert(pairKey);
-                    } else {
+                    if (canToggleContact(distSq)) {
                         toggleHardlinkBetweenObjects(entry.id,
                                                      *masterObjectId);
-                        activeHardlinkCollisions_.insert(pairKey);
                     }
+                    activeHardlinkCollisions_.insert(pairKey);
                 }
             }
         }
@@ -1432,16 +1398,12 @@ void MainComponent::timerCallback()
             }
         }
 
-        // Mark collisions as initialised after the first pass so that
-        // future contact events can safely toggle hardlinks.
-        hardlinkCollisionsInitialised_ = true;
-
         // Remove hardlink connections whose endpoints are outside the
         // musical area.
         const auto geometry = buildGeometryCache();
         const auto& moduleToObjectId = geometry.moduleToObjectId;
 
-        std::vector<std::pair<std::string, std::string>> hardlinksToRemove;
+        std::vector<soundtable::Connection> hardlinksToRemove;
         for (const auto& conn : scene_.connections()) {
             if (!conn.is_hardlink) {
                 continue;
@@ -1471,7 +1433,7 @@ void MainComponent::timerCallback()
                 !isInsideMusicArea(*fromObj) ||
                 !isInsideMusicArea(*toObj)
             ) {
-                (void)scene_.RemoveConnection(conn);
+                hardlinksToRemove.push_back(conn);
 
                 // Clear any collision tracking for this pair.
                 if (fromObjIdIt != moduleToObjectId.end() &&
@@ -1481,6 +1443,9 @@ void MainComponent::timerCallback()
                     activeHardlinkCollisions_.erase(pairKey);
                 }
             }
+        }
+        for (const auto& connection : hardlinksToRemove) {
+            (void)scene_.RemoveConnection(connection);
         }
     }
 
@@ -1599,11 +1564,6 @@ void MainComponent::timerCallback()
                 if (alreadyConnected) {
                     continue;
                 }
-
-                // Keep the per-object inside-music-area flag in sync with the
-                // current component bounds and object positions before running
-                // any audio or visual mapping for this tick.
-                refreshInsideMusicAreaFlags();
 
                 // Score candidate: modules more near to each other get
                 // higher score (distancia menor).
@@ -1780,14 +1740,32 @@ void MainComponent::timerCallback()
         }
     }
 
-    // Keep the engine's internal logical audio graph in sync with the
-    // current Scene after hardlink and dynamic connection updates so
-    // that downstream routing and waveform taps can rely on a
-    // canonical list of typed edges.
-    audioEngine_.rebuildAudioGraphFromScene(scene_);
+    // Store post-reconciliation revisions: contact handling can mutate
+    // links, and those mutations have already been processed this tick.
+    spatialRoutingInputs_ = {
+        scene_.geometry_revision(), scene_.topology_revision(), inputs.bounds};
+}
+
+void MainComponent::timerCallback()
+{
+    refreshInsideMusicAreaFlags();
+
+    const auto& objects = scene_.objects();
+    const auto& modules = scene_.modules();
+    std::unordered_map<std::int64_t, float> rotationDeltaDegrees;
+    rotationTrackingUpdate(&rotationDeltaDegrees);
+    updateRotationDrivenControllers(objects, modules, rotationDeltaDegrees);
+    reconcileSpatialRouting();
+
+    // Pose and continuous controls do not change the typed graph.
+    const auto revision = scene_.topology_revision();
+    if (audioGraphRevision_ != revision) {
+        audioEngine_.rebuildAudioGraphFromScene(scene_);
+        audioGraphRevision_ = revision;
+    }
 
     // Canonical edge lists derived from the current Scene snapshot.
-    const auto audioEdges = audioEngine_.audioGraph().audio_edges();
+    const auto& audioEdges = audioEngine_.audioGraph().audio_edges_view();
     const auto& graphEdges = audioEngine_.audioGraph().edges();
 
     // Precompute a lookup from module id to object tracking id, so we can
@@ -1830,16 +1808,11 @@ void MainComponent::timerCallback()
 
     updateAudioRoutingAndVoices(objects, modules, audioEdges,
                                 moduleToObjectId, globalVolumeGain);
-
-    // Inform the audio engine whether there is any module currently
-    // carrying audible audio so that it can avoid running the full
-    // synthesis/sampling path when the scene is completely idle (no
-    // modules in the musical area or all routes effectively silent).
-    // audioEngine_.setProcessingActive(!modulesWithActiveAudio_.empty());
-    // -----
-    // HACK: keep audio processing always active
-    // to avoid sync issues
-    audioEngine_.setProcessingActive(true);
+    // Voices now carry every step the UI applied up to the last tick.
+    audioEngine_.setMirroredSequencerStep(sequencerAudioStepCounter_);
+    audioEngine_.publishLoopChanges();
+    audioEngine_.serviceSampleplay();
+    prepareSampleplaySchedule(graphEdges, audioEdges, geometry, globalVolumeGain);
 
     // Update BPM pulse animation and Sequencer state using real dt
     // between timer ticks so visuals remain stable even if the timer
@@ -1852,8 +1825,7 @@ void MainComponent::timerCallback()
     }
     lastTimerSeconds_ = nowSeconds;
 
-    updateSequencerAndPulses(graphEdges, audioEdges, globalVolumeGain,
-                             nowSeconds, dt);
+    updateSequencerAndPulses(graphEdges, dt);
 
     // Paint every frame at a capped 60 Hz so pulsating visuals and
     // waveforms remain fluid even when the scene is otherwise idle.

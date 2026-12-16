@@ -288,6 +288,7 @@ bool Scene::AddModule(std::unique_ptr<AudioModule> module)
   }
 
   modules_.emplace(id, std::move(module));
+  ++topologyRevision_;
   return true;
 }
 
@@ -307,6 +308,7 @@ bool Scene::RemoveModule(const std::string& module_id)
                      }),
       connections_.end());
 
+  ++topologyRevision_;
   return true;
 }
 
@@ -365,6 +367,7 @@ bool Scene::AddConnection(const Connection& connection)
   }
 
   connections_.push_back(connection);
+  ++topologyRevision_;
   return true;
 }
 
@@ -392,11 +395,31 @@ bool Scene::RemoveConnection(const std::string& from_module_id,
                      }),
       connections_.end());
 
-  return connections_.size() != original_size;
+  if (connections_.size() == original_size) {
+    return false;
+  }
+  ++topologyRevision_;
+  return true;
 }
 
 void Scene::UpsertObject(const ObjectInstance& object)
 {
+  const auto current = objects_.find(object.tracking_id());
+  const bool sameLogicalObject = current != objects_.end() &&
+      current->second.logical_id() == object.logical_id();
+  if (sameLogicalObject) {
+    auto& previous = current->second;
+    if (previous.x() != object.x() || previous.y() != object.y() ||
+        previous.docked() != object.docked() ||
+        previous.inside_music_area() != object.inside_music_area()) {
+      ++geometryRevision_;
+    }
+    // The logical ID is already unique, so tracking updates to the same
+    // object need neither a duplicate scan nor a new hash lookup.
+    previous = object;
+    return;
+  }
+
   // Ensure that there is at most one ObjectInstance per logical_id in
   // the scene. When a new object is upserted (either from a loaded
   // patch or from live tracking via OSC), remove any existing objects
@@ -413,11 +436,14 @@ void Scene::UpsertObject(const ObjectInstance& object)
   }
 
   objects_[object.tracking_id()] = object;
+  ++geometryRevision_;
 }
 
 void Scene::RemoveObject(const std::int64_t tracking_id)
 {
-  (void)objects_.erase(tracking_id);
+  if (objects_.erase(tracking_id) != 0U) {
+    ++geometryRevision_;
+  }
 }
 
 void Scene::SetModuleParameter(const std::string& module_id,

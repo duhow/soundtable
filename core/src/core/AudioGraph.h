@@ -58,9 +58,16 @@ public:
     // Convenience: returns only edges that carry audio.
     [[nodiscard]] std::vector<Edge> audio_edges() const;
 
+    // View remains valid until the next rebuild on the control thread.
+    [[nodiscard]] const std::vector<Edge>& audio_edges_view() const noexcept
+    {
+        return audioEdges_;
+    }
+
 private:
     std::unordered_map<std::string, Node> nodes_;
     std::vector<Edge> edges_;
+    std::vector<Edge> audioEdges_;
 };
 
 }  // namespace soundtable

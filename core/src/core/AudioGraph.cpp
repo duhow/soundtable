@@ -44,6 +44,7 @@ void AudioGraph::RebuildFromScene(const Scene& scene)
 {
     nodes_.clear();
     edges_.clear();
+    audioEdges_.clear();
 
     const auto& modules = scene.modules();
 
@@ -74,22 +75,16 @@ void AudioGraph::RebuildFromScene(const Scene& scene)
         edge.muted = conn.muted;
         edge.signal_kind = InferSignalKind(modules, conn);
 
+        if (edge.signal_kind == PortSignalKind::kAudio) {
+            audioEdges_.push_back(edge);
+        }
         edges_.push_back(std::move(edge));
     }
 }
 
 std::vector<AudioGraph::Edge> AudioGraph::audio_edges() const
 {
-    std::vector<Edge> result;
-    result.reserve(edges_.size());
-
-    for (const auto& e : edges_) {
-        if (e.signal_kind == PortSignalKind::kAudio) {
-            result.push_back(e);
-        }
-    }
-
-    return result;
+    return audioEdges_;
 }
 
 }  // namespace soundtable
