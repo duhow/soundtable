@@ -114,6 +114,10 @@ struct EnvelopeAnalysis {
 
 void MainComponent::refreshInsideMusicAreaFlags()
 {
+    if (musicAreaRevision_ == scene_.geometry_revision()) {
+        return;
+    }
+
     // Take a snapshot so we can upsert safely while iterating.
     const auto objectsSnapshot = scene_.objects();
     for (const auto& [id, obj] : objectsSnapshot) {
@@ -131,6 +135,7 @@ void MainComponent::refreshInsideMusicAreaFlags()
         updated.set_inside_music_area(inside);
         scene_.UpsertObject(updated);
     }
+    musicAreaRevision_ = scene_.geometry_revision();
 }
 
 void MainComponent::toggleHardlinkBetweenObjects(
@@ -1248,30 +1253,23 @@ MainComponent::GeometryCache MainComponent::buildGeometryCache() const
     return cache;
 }
 
-void MainComponent::timerCallback()
+void MainComponent::reconcileSpatialRouting()
 {
-    // Keep the per-object inside-music-area flag in sync with the
-    // current component bounds and object positions before running
-    // any audio or visual mapping for this tick.
-    refreshInsideMusicAreaFlags();
+    const SpatialRoutingInputs inputs{
+        scene_.geometry_revision(), scene_.topology_revision(), getLocalBounds()};
+    if (inputs.bounds.isEmpty() || spatialRoutingInputs_ == inputs) {
+        return;
+    }
 
-    // Map scene state to audio parameters using AudioModule metadata.
-    // Multiple generator modules can be active at once; we map each
-    // active generator to an independent AudioEngine voice so that
-    // multiple oscillators can sound simultaneously.
     const auto& objects = scene_.objects();
     const auto& modules = scene_.modules();
-
-    std::unordered_map<std::int64_t, float> rotationDeltaDegrees;
-    rotationTrackingUpdate(&rotationDeltaDegrees);
-
-    updateRotationDrivenControllers(objects, modules, rotationDeltaDegrees);
+    const auto& previous = spatialRoutingInputs_;
 
     // ------------------------------------------------------------------
     // Hardlink maintenance and collision-based toggling.
     // ------------------------------------------------------------------
     {
-        const auto bounds = getLocalBounds().toFloat();
+        const auto bounds = inputs.bounds.toFloat();
         // Virtual collision radius used to trigger hardlinks. We treat
         // nodes as if they had radius 30 px and require at least 4 px of
         // overlap between those virtual circles before considering it a
@@ -1279,6 +1277,21 @@ void MainComponent::timerCallback()
         const float collisionRadius = 30.0F;
         const float maxDist = 2.0F * collisionRadius - 4.0F;  // >=4 px overlap
         const float maxDistSq = maxDist * maxDist;
+
+        const bool resized = previous && previous->bounds != inputs.bounds;
+        const auto scaleRatio = resized
+            ? static_cast<float>(std::min(previous->bounds.getWidth(),
+                                           previous->bounds.getHeight())) /
+              static_cast<float>(std::min(inputs.bounds.getWidth(),
+                                           inputs.bounds.getHeight()))
+            : 1.0F;
+        const auto canToggleContact = [&](const float distSq) {
+            // Seed on first layout. On resize, require real movement and
+            // a contact that would also occur at the previous table scale.
+            return previous && (!resized ||
+                (inputs.geometry != previous->geometry &&
+                 distSq * scaleRatio * scaleRatio <= maxDistSq));
+        };
 
         // Objects currently inside the musical area along with their
         // screen-space positions so that both module↔module and
@@ -1353,16 +1366,10 @@ void MainComponent::timerCallback()
 
                 if (activeHardlinkCollisions_.find(pairKey) ==
                     activeHardlinkCollisions_.end()) {
-                    // On first evaluation after loading a session we
-                    // only seed the collision set so that existing
-                    // hardlinks are preserved; subsequent re-contacts
-                    // after separation will toggle as usual.
-                    if (!hardlinkCollisionsInitialised_) {
-                        activeHardlinkCollisions_.insert(pairKey);
-                    } else {
+                    if (canToggleContact(distSq)) {
                         toggleHardlinkBetweenObjects(entryA.id, entryB.id);
-                        activeHardlinkCollisions_.insert(pairKey);
                     }
+                    activeHardlinkCollisions_.insert(pairKey);
                 }
             }
         }
@@ -1403,13 +1410,11 @@ void MainComponent::timerCallback()
 
                 if (activeHardlinkCollisions_.find(pairKey) ==
                     activeHardlinkCollisions_.end()) {
-                    if (!hardlinkCollisionsInitialised_) {
-                        activeHardlinkCollisions_.insert(pairKey);
-                    } else {
+                    if (canToggleContact(distSq)) {
                         toggleHardlinkBetweenObjects(entry.id,
                                                      *masterObjectId);
-                        activeHardlinkCollisions_.insert(pairKey);
                     }
+                    activeHardlinkCollisions_.insert(pairKey);
                 }
             }
         }
@@ -1426,16 +1431,12 @@ void MainComponent::timerCallback()
             }
         }
 
-        // Mark collisions as initialised after the first pass so that
-        // future contact events can safely toggle hardlinks.
-        hardlinkCollisionsInitialised_ = true;
-
         // Remove hardlink connections whose endpoints are outside the
         // musical area.
         const auto geometry = buildGeometryCache();
         const auto& moduleToObjectId = geometry.moduleToObjectId;
 
-        std::vector<std::pair<std::string, std::string>> hardlinksToRemove;
+        std::vector<soundtable::Connection> hardlinksToRemove;
         for (const auto& conn : scene_.connections()) {
             if (!conn.is_hardlink) {
                 continue;
@@ -1465,7 +1466,7 @@ void MainComponent::timerCallback()
                 !isInsideMusicArea(*fromObj) ||
                 !isInsideMusicArea(*toObj)
             ) {
-                (void)scene_.RemoveConnection(conn);
+                hardlinksToRemove.push_back(conn);
 
                 // Clear any collision tracking for this pair.
                 if (fromObjIdIt != moduleToObjectId.end() &&
@@ -1475,6 +1476,9 @@ void MainComponent::timerCallback()
                     activeHardlinkCollisions_.erase(pairKey);
                 }
             }
+        }
+        for (const auto& connection : hardlinksToRemove) {
+            (void)scene_.RemoveConnection(connection);
         }
     }
 
@@ -1593,11 +1597,6 @@ void MainComponent::timerCallback()
                 if (alreadyConnected) {
                     continue;
                 }
-
-                // Keep the per-object inside-music-area flag in sync with the
-                // current component bounds and object positions before running
-                // any audio or visual mapping for this tick.
-                refreshInsideMusicAreaFlags();
 
                 // Score candidate: modules more near to each other get
                 // higher score (distancia menor).
@@ -1773,6 +1772,23 @@ void MainComponent::timerCallback()
             (void)scene_.AddConnection(newConn);
         }
     }
+
+    // Store post-reconciliation revisions: contact handling can mutate
+    // links, and those mutations have already been processed this tick.
+    spatialRoutingInputs_ = {
+        scene_.geometry_revision(), scene_.topology_revision(), inputs.bounds};
+}
+
+void MainComponent::timerCallback()
+{
+    refreshInsideMusicAreaFlags();
+
+    const auto& objects = scene_.objects();
+    const auto& modules = scene_.modules();
+    std::unordered_map<std::int64_t, float> rotationDeltaDegrees;
+    rotationTrackingUpdate(&rotationDeltaDegrees);
+    updateRotationDrivenControllers(objects, modules, rotationDeltaDegrees);
+    reconcileSpatialRouting();
 
     // Pose and continuous controls do not change the typed graph.
     const auto revision = scene_.topology_revision();

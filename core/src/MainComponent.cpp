@@ -248,6 +248,10 @@ MainComponent::MainComponent(AudioEngine& audioEngine,
 
         scene_ = soundtable::Scene{};
         audioGraphRevision_.reset();
+        musicAreaRevision_.reset();
+        spatialRoutingInputs_.reset();
+        activeHardlinkCollisions_.clear();
+        promotedHardlinkPairs_.clear();
 
         const juce::String extension =
             patchFile.getFileExtension().toLowerCase();

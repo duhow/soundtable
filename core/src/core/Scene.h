@@ -401,6 +401,12 @@ class Scene {
     return topologyRevision_;
   }
 
+  // Rotation does not invalidate spatial routes; positions, object
+  // identity, docking and music-area membership do.
+  [[nodiscard]] std::uint64_t geometry_revision() const noexcept {
+    return geometryRevision_;
+  }
+
   [[nodiscard]] const std::unordered_map<std::int64_t, ObjectInstance>&
   objects() const {
     return objects_;
@@ -411,6 +417,7 @@ class Scene {
   std::vector<Connection> connections_;
   std::unordered_map<std::int64_t, ObjectInstance> objects_;
   std::uint64_t topologyRevision_{0};
+  std::uint64_t geometryRevision_{0};
 };
 
 }  // namespace soundtable

@@ -121,6 +121,7 @@ private:
     // query a simple attribute instead of re-evaluating the
     // geometry every time.
     void refreshInsideMusicAreaFlags();
+    void reconcileSpatialRouting();
 
     // Compute whether a given object lies inside the current
     // musical area based on the component bounds. This does not
@@ -206,13 +207,6 @@ private:
     // detect new collision events as objects move.
     std::unordered_set<std::string> activeHardlinkCollisions_;
 
-    // Flag used to avoid mutating the initial hardlink topology on
-    // session load: the first time we evaluate collisions we only
-    // populate activeHardlinkCollisions_ without toggling, so that
-    // modules that start already near each other (or near the centre
-    // master) do not immediately change their hardlink state.
-    bool hardlinkCollisionsInitialised_{false};
-
     // Module-level pairs for which an existing dynamic connection has been
     // temporarily promoted to a hardlink. When the hardlink is toggled
     // off again, these pairs restore their original non-hardlink
@@ -220,6 +214,15 @@ private:
     std::unordered_set<std::string> promotedHardlinkPairs_;
 
     std::optional<std::uint64_t> audioGraphRevision_;
+    std::optional<std::uint64_t> musicAreaRevision_;
+
+    struct SpatialRoutingInputs {
+        std::uint64_t geometry;
+        std::uint64_t topology;
+        juce::Rectangle<int> bounds;
+        bool operator==(const SpatialRoutingInputs&) const = default;
+    };
+    std::optional<SpatialRoutingInputs> spatialRoutingInputs_;
 
     // Transport / tempo visualisation.
     float bpm_{120.0F};
