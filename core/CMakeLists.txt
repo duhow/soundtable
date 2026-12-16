@@ -174,3 +174,11 @@ target_link_libraries(${PROJECT_NAME}
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags
 )
+
+# GCC >= 11.4 links plain -flto (added by juce_recommended_lto_flags)
+# serially: one core runs all LTRANS jobs. -flto=auto parallelizes the LTO
+# link across cores. Link-only flag: object files and ccache hits are
+# unaffected.
+if(NOT MSVC)
+    target_link_options(${PROJECT_NAME} PRIVATE -flto=auto)
+endif()
