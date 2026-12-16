@@ -192,6 +192,7 @@ void AudioEngine::audioDeviceAboutToStart(juce::AudioIODevice* device)
     // visuals start from a known position when the device starts.
     transportBeatsInternal_ = 0.0;
     transportBeatsAudio_.store(0.0, std::memory_order_relaxed);
+    nextSampleplayGridStep_ = 1;
     waveformDrainSamples_ = 0;
 }
 
@@ -298,6 +299,63 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
         loopBus.control.apply(sampleRate_, loopBus.filterL, &loopBus.filterR);
     const bool sampleplayHasWork = sampleplaySynth_->prepareBlock();
 
+    auto* sampleplaySchedule = sampleplaySchedule_.adoptLatest(
+        [](SampleplaySchedule&, const SampleplaySchedule&) noexcept {});
+    std::array<soundtable::SampleplaySynth::TimedNoteOn,
+               soundtable::SampleplaySynth::kMaxTimedNotes> timedNotes;
+    std::size_t timedNoteCount = 0;
+    const auto fontGeneration = sampleplaySynth_->preparedFontGeneration();
+    constexpr std::int64_t kStepsPerBeat = 4;
+    constexpr int kMaxGridStepsPerBlock = 64;
+    const auto gridOffset = [&transport](const std::int64_t step) {
+        return transport.frameForBeat(static_cast<double>(step) / kStepsPerBeat);
+    };
+    const auto endGridStep = transport.endBeat() * kStepsPerBeat;
+    if (transport.beatDelta > 0.0 &&
+        endGridStep < static_cast<double>(std::numeric_limits<std::int64_t>::max() / 2) &&
+        gridOffset(nextSampleplayGridStep_) < numSamples) {
+        if (sampleplaySchedule != nullptr && fontGeneration != 0 &&
+            sampleplaySchedule->fontGeneration == fontGeneration) {
+            const auto& plan = sampleplaySchedule->plan;
+            using Plan = soundtable::SampleplaySequencePlan;
+            const auto append = [&](const auto& notes, const int offset) {
+                for (const auto& note : notes) {
+                    if (timedNoteCount == timedNotes.size()) {
+                        sampleplayScheduleOverflow_.store(true, std::memory_order_relaxed);
+                        return;
+                    }
+                    timedNotes[timedNoteCount++] = {
+                        offset, note.bank, note.program, note.midiKey,
+                        note.velocity01, fontGeneration};
+                }
+            };
+            for (int count = 0; count < kMaxGridStepsPerBlock; ++count) {
+                const int offset = gridOffset(nextSampleplayGridStep_);
+                if (offset >= numSamples) {
+                    break;
+                }
+                const auto step = nextSampleplayGridStep_++;
+                const auto index = static_cast<std::size_t>(step) % Plan::kStepsPerBar;
+                if (step % kStepsPerBeat == 0) {
+                    // The visual pulse clock offsets the bar by one beat:
+                    // transport beats 4, 8, ... carry the accent.
+                    append(index == 0 ? plan.strongBeat : plan.beat, offset);
+                }
+                append(plan.steps[index], offset);
+            }
+            if (gridOffset(nextSampleplayGridStep_) < numSamples) {
+                sampleplayScheduleOverflow_.store(true, std::memory_order_relaxed);
+            }
+        }
+        if (gridOffset(nextSampleplayGridStep_) < numSamples) {
+            // No eligible plan, or more crossings than the render budget:
+            // do not replay a missed event on the next block.
+            const auto lastStep = static_cast<std::int64_t>(endGridStep);
+            nextSampleplayGridStep_ = lastStep + (gridOffset(lastStep) < numSamples);
+        }
+    }
+    const bool renderSampleplay = sampleplayHasWork || timedNoteCount != 0;
+
     const bool delayBusActive =
         delayBus_.active.load(std::memory_order_relaxed) != 0;
     const bool reverbBusActive =
@@ -307,7 +365,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
         reverbTailSamplesRemaining_.load(std::memory_order_relaxed) > 0;
     // Keep an enabled effect running even before a new source arrives:
     // re-enabling a bus can expose history retained during bypass.
-    const bool hasRenderWork = voiceHasWork || loopHasWork || sampleplayHasWork ||
+    const bool hasRenderWork = voiceHasWork || loopHasWork || renderSampleplay ||
         sampleplayFilterOn || loopFilterOn || delayBusActive ||
         reverbBusActive || fxHasTail;
 
@@ -330,9 +388,10 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
     std::fill(sampleplayRight_.begin(),
               sampleplayRight_.begin() + numSamples, 0.0F);
 
-    if (sampleplayHasWork) {
+    if (renderSampleplay) {
         sampleplaySynth_->renderPreparedBlock(sampleplayLeft_.data(),
-                                              sampleplayRight_.data(), numSamples);
+            sampleplayRight_.data(), numSamples,
+            std::span{timedNotes}.first(timedNoteCount));
     }
 
     // Apply global Sampleplay gain so the UI can implement an
@@ -340,7 +399,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
     // the Sampleplay module line to the master is muted).
     const float spGain =
         sampleplayOutputGain_.load(std::memory_order_relaxed);
-    if (sampleplayHasWork && spGain < 0.999F) {
+    if (renderSampleplay && spGain < 0.999F) {
         const float clamped = juce::jlimit(0.0F, 1.0F, spGain);
         for (int i = 0; i < numSamples; ++i) {
             sampleplayLeft_[static_cast<std::size_t>(i)] *= clamped;
@@ -2612,6 +2671,24 @@ void AudioEngine::serviceSampleplay()
             juce::String("[soundtable-core] Sampleplay: note queue overflow, dropped ") +
             juce::String(dropped));
     }
+    if (sampleplayScheduleOverflow_.exchange(false, std::memory_order_relaxed)) {
+        juce::Logger::writeToLog(
+            "[soundtable-core] Sampleplay: timed note budget exceeded");
+    }
+}
+
+void AudioEngine::publishSampleplaySequencePlan(
+    const soundtable::SampleplaySequencePlan& plan)
+{
+    const auto generation = sampleplaySynth_->controlFontGeneration();
+    if (publishedSampleplaySchedule_.fontGeneration == generation &&
+        publishedSampleplaySchedule_.plan == plan) {
+        sampleplaySchedule_.collectRetired();
+        return;
+    }
+    publishedSampleplaySchedule_ = {plan, generation};
+    sampleplaySchedule_.publish(
+        std::make_unique<SampleplaySchedule>(publishedSampleplaySchedule_));
 }
 
 void AudioEngine::triggerSampleplayNote(const int bank, const int program,

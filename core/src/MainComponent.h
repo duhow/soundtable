@@ -26,6 +26,7 @@ class LoopModule;
 #include "TrackingOscReceiver.h"
 #include "core/AudioGraph.h"
 #include "core/Scene.h"
+#include "core/SampleplaySequencePlan.h"
 
 class MainComponent : public juce::Component, public juce::Timer {
 public:
@@ -66,16 +67,11 @@ public:
 
     void updateSequencerAndPulses(
         const std::vector<soundtable::AudioGraph::Edge>& graphEdges,
-        const std::vector<soundtable::AudioGraph::Edge>& audioEdges,
-        float globalVolumeGain,
-        double nowSeconds,
         double dt);
 
     void runSequencerStep(
         int stepIndex,
-        const std::vector<soundtable::AudioGraph::Edge>& graphEdges,
-        const std::vector<soundtable::AudioGraph::Edge>& audioEdges,
-        float globalVolumeGain);
+        const std::vector<soundtable::AudioGraph::Edge>& graphEdges);
 
 private:
     struct GeometryCache {
@@ -663,11 +659,12 @@ private:
     void toggleHardlinkBetweenObjects(std::int64_t objectIdA,
                                       std::int64_t objectIdB);
 
-    // Trigger Sampleplay notes (via FluidSynth in AudioEngine) on
-    // every beat of the global tempo. `strongBeat` is true on the
-    // downbeat of each 4-beat bar and can be used to slightly accent
-    // the velocity.
-    void triggerSampleplayNotesOnBeat(bool strongBeat);
+    // Prepare numeric beat and sequencer notes; dispatch belongs to audio.
+    void prepareSampleplaySchedule(
+        const std::vector<soundtable::AudioGraph::Edge>& graphEdges,
+        const std::vector<soundtable::AudioGraph::Edge>& audioEdges,
+        const GeometryCache& geometry, float globalVolumeGain);
+    soundtable::SampleplaySequencePlan sampleplayPlanScratch_;
 
     // Mark the Sampleplay instrument label for a given module id as
     // recently active so that the UI keeps it visible and restarts

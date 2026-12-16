@@ -1,7 +1,5 @@
 #pragma once
 
-#include <cmath>
-
 namespace soundtable {
 
 // Beat interval represented by one audio block. A boundary mapped to
@@ -24,11 +22,15 @@ struct TransportRenderBlock {
     if (beat <= startBeat) {
       return 0;
     }
-    const auto frame = std::ceil((beat - startBeat) / beatDelta * numFrames);
+    const auto frame = (beat - startBeat) / beatDelta * numFrames;
     if (!(frame < numFrames)) {
       return numFrames;
     }
-    return static_cast<int>(frame);
+    const auto lower = static_cast<int>(frame);
+    // Compare in beat space: subtraction and division can move a
+    // representable frame tie just above its integral frame.
+    const auto lowerBeat = startBeat + beatDelta * lower / numFrames;
+    return lowerBeat >= beat ? lower : lower + 1;
   }
 };
 

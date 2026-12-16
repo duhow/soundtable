@@ -15,6 +15,7 @@
 #include <juce_dsp/juce_dsp.h>
 
 #include "AudioStateHandoff.h"
+#include "core/SampleplaySequencePlan.h"
 #include "core/Voices.h"
 
 namespace soundtable {
@@ -154,6 +155,9 @@ public:
 
     // Control thread: service a device-rate change and reclaim old fonts.
     void serviceSampleplay();
+
+    // Control thread: publish resolved musical events at block boundaries.
+    void publishSampleplaySequencePlan(const soundtable::SampleplaySequencePlan& plan);
 
     // Queues a single Sampleplay note using the given bank/program
     // preset, MIDI key (0-127) and normalised velocity in [0,1]. The
@@ -538,6 +542,15 @@ private:
     // modules. Owned by the audio engine and rendered alongside the
     // procedural oscillators.
     std::unique_ptr<soundtable::SampleplaySynth> sampleplaySynth_;
+
+    struct SampleplaySchedule {
+        soundtable::SampleplaySequencePlan plan;
+        std::uint64_t fontGeneration{};
+    };
+    SampleplaySchedule publishedSampleplaySchedule_;  // Control thread.
+    soundtable::AudioStateHandoff<SampleplaySchedule> sampleplaySchedule_;
+    std::int64_t nextSampleplayGridStep_{1};  // Render thread.
+    std::atomic<bool> sampleplayScheduleOverflow_{false};
 
     // Scratch buffers used to pull stereo audio from SampleplaySynth
     // before mixing it with the oscillator voices.
