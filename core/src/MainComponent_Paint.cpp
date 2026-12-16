@@ -18,6 +18,36 @@ namespace {
 constexpr int kWaveformPoints = 512;
 constexpr float kWaveformAmplitudeScale = 15.0F;
 
+void paintSerialConnection(
+    juce::Graphics& g, const AudioEngine& engine, const std::string& sourceId,
+    const juce::Point<float> start, const juce::Point<float> end,
+    const bool muted, const auto& drawWaveform)
+{
+    const juce::Line<float> line(start, end);
+    if (muted) {
+        const float pattern[]{6.0F, 4.0F};
+        g.drawDashedLine(line, pattern, 2, 1.2F);
+        return;
+    }
+
+    float samples[kWaveformPoints]{};
+    float peak = 0.0F;
+    if (engine.readSerialWaveform(sourceId, samples, kWaveformPoints)) {
+        for (const float sample : samples) {
+            peak = std::max(peak, std::abs(sample));
+        }
+    }
+    if (peak <= 1.0e-4F) {
+        g.drawLine(line, 1.2F);
+        return;
+    }
+    const float amplitude = kWaveformAmplitudeScale *
+        juce::jlimit(0.10F, 1.0F, peak * 4.0F);
+    drawWaveform(start, end, amplitude, 1.2F, samples, kWaveformPoints,
+                 1.0F / peak, juce::jmax(32, static_cast<int>(line.getLength() / 4.0F)),
+                 false);
+}
+
 struct AudioFrameState {
     float voiceWaveformsPre[AudioEngine::kMaxVoices]
                    [kWaveformPoints]{};
@@ -120,18 +150,17 @@ AudioFrameState computeAudioFrameState(AudioEngine& audioEngine)
 }
 
 struct VisualFrameState {
-    std::unordered_set<std::int64_t> objectsWithOutgoingActiveConnection;
     const std::unordered_map<std::string, std::int64_t>* moduleToObjectId{nullptr};
 
     struct ConnectionDerived {
         const soundtable::Connection* connection{nullptr};
         juce::Point<float> fromScreen;
         juce::Point<float> toScreen;
-        bool sourceMutedToMaster{false};
         bool explicitlyMuted{false};
         bool involvesSampleplay{false};
         bool isMutedConnection{false};
         bool audioConn{false};
+        bool carriesAudio{false};
         bool isMarkedForCut{false};
     };
 
@@ -447,8 +476,6 @@ void MainComponent::paint(juce::Graphics& g)
 
     VisualFrameState visualFrame;
     visualFrame.moduleToObjectId = &moduleToObjectId;
-    visualFrame.objectsWithOutgoingActiveConnection =
-        computeObjectsWithOutgoingActiveConnection(moduleToObjectId);
 
     // Precompute the set of explicit module→module connections that
     // are actually visible according to current geometry (inside the
@@ -496,32 +523,6 @@ void MainComponent::paint(juce::Graphics& g)
 
         const std::string connKey = makeConnectionKey(conn);
 
-        bool sourceMutedToMaster = false;
-        {
-            bool hasMasterRoute = false;
-            bool masterRouteMuted = true;
-
-            for (const auto& mconn : scene_.connections()) {
-                if (mconn.from_module_id != conn.from_module_id ||
-                    mconn.to_module_id !=
-                        soundtable::MASTER_OUTPUT_ID) {
-                    continue;
-                }
-
-                hasMasterRoute = true;
-                const std::string mkey = makeConnectionKey(mconn);
-                const bool connIsMuted =
-                    mutedConnections_.find(mkey) !=
-                    mutedConnections_.end();
-                if (!connIsMuted) {
-                    masterRouteMuted = false;
-                    break;
-                }
-            }
-
-            sourceMutedToMaster = hasMasterRoute && masterRouteMuted;
-        }
-
         const bool explicitlyMuted =
             mutedConnections_.find(connKey) !=
             mutedConnections_.end();
@@ -553,9 +554,7 @@ void MainComponent::paint(juce::Graphics& g)
             (toModulePtr != nullptr &&
              toModulePtr->is<soundtable::SampleplayModule>());
 
-        const bool isMutedConnection =
-            explicitlyMuted ||
-            (!involvesSampleplay && sourceMutedToMaster);
+        const bool isMutedConnection = explicitlyMuted;
 
         const bool audioConn =
             isAudioConnection(conn) &&
@@ -566,11 +565,11 @@ void MainComponent::paint(juce::Graphics& g)
             touchCutConnections_.find(connKey) !=
             touchCutConnections_.end();
 
-        derived.sourceMutedToMaster = sourceMutedToMaster;
         derived.explicitlyMuted = explicitlyMuted;
         derived.involvesSampleplay = involvesSampleplay;
         derived.isMutedConnection = isMutedConnection;
         derived.audioConn = audioConn;
+        derived.carriesAudio = isAudioConnection(conn);
         derived.isMarkedForCut = isConnectionMarkedForCut;
 
         visualFrame.connectionDerived.push_back(derived);
@@ -594,21 +593,15 @@ void MainComponent::paint(juce::Graphics& g)
         paintCentralPulses(g, bounds, centre);
 
         // -----------------------------------------------------------------
-        // Connections: centre each object. All instruments keep their
-        // own structural line to the master. When an instrument is
-        // feeding another through an active connection, its line
-        // remains visible but loses the animated flow pulse so that
-        // only the downstream node appears as the active path to the
-        // master bus.
+        // Draw only the effective terminal-to-master routes.
+        const auto& audioEdges = audioEngine_.audioGraph().audio_edges_view();
         // -----------------------------------------------------------------
         for (const auto& [id, object] : objects) {
-            if (object.logical_id() == soundtable::MASTER_OUTPUT_ID) {
-                continue;  // Output (master) is not drawn as a module.
+            if (!isInsideMusicArea(object) ||
+                !audioEngine_.audioGraph().routes_directly_to_master(
+                    object.logical_id())) {
+                continue;
             }
-
-            const bool hasActiveOutgoingConnection =
-                visualFrame.objectsWithOutgoingActiveConnection.find(id) !=
-                visualFrame.objectsWithOutgoingActiveConnection.end();
 
             const auto modForConnectionIt =
                 modules.find(object.logical_id());
@@ -617,25 +610,6 @@ void MainComponent::paint(juce::Graphics& g)
                 modForConnectionIt->second != nullptr) {
                 moduleForConnection = modForConnectionIt->second.get();
             }
-
-            // Treat Oscillator and Loop modules as "generator-like"
-            // for radial routing: when they feed another audio
-            // module through an active connection, their direct
-            // radial to the master is hidden so that only the
-            // downstream module keeps the visible path.
-            const bool isGeneratorLike =
-                moduleForConnection != nullptr &&
-                (moduleForConnection->type() ==
-                     soundtable::ModuleType::kGenerator ||
-                 moduleForConnection->is<soundtable::LoopModule>());
-            const bool isGlobalController =
-                moduleForConnection != nullptr &&
-                moduleForConnection->is_global_controller();
-
-            const bool isAudioModule =
-                moduleForConnection != nullptr &&
-                (moduleForConnection->produces_audio() ||
-                 moduleForConnection->consumes_audio());
 
             const bool isSampleplayModule =
                 moduleForConnection != nullptr &&
@@ -666,50 +640,32 @@ void MainComponent::paint(juce::Graphics& g)
 
             const float visualLevel = getModuleVisualLevel(moduleForConnection);
 
-#if !defined(NDEBUG)
-            // Debug: track why radial lines may or may not be drawn
-            // for generators, especially when investigating cases
-            // where the Oscillator → master line appears only
-            // briefly. Log only for audio modules inside the music
-            // area to keep noise low.
-            if (moduleForConnection != nullptr &&
-                isInsideMusicArea(object) && isAudioModule) {
-                juce::String msg("[soundtable-core][paint-debug] radial id=");
-                msg << object.logical_id().c_str()
-                    << " isGenLike=" << (isGeneratorLike ? "1" : "0")
-                    << " hasConn="
-                    << (hasActiveOutgoingConnection ? "1" : "0")
-                    << " globalCtl="
-                    << (isGlobalController ? "1" : "0");
-                juce::Logger::writeToLog(msg);
-            }
-#endif  // !defined(NDEBUG)
-
-            // Only modules that actually carry audio (produce or
-            // consume audio) draw a radial line to the master. Pure
-            // control/MIDI modules such as Sequencer or LFO never
-            // connect visually al centro.
-            if (!isInsideMusicArea(object) || isGlobalController ||
-                !isAudioModule) {
-                continue;
-            }
-
-            // When an oscillator is feeding another module through an
-            // active connection, it should not render a direct line to
-            // the master centre; only the downstream module keeps the
-            // visual link to the master bus.
-            // Generative modules feeding another one hide their
-            // direct visual link to the master; the downstream
-            // module becomes the visible path.
-            if (isGeneratorLike && hasActiveOutgoingConnection) {
-                continue;
-            }
-
             const auto centrePos = objectTableToScreen(object, bounds);
             const auto cx = centrePos.x;
             const auto cy = centrePos.y;
 
             juce::Line<float> line(centre.x, centre.y, cx, cy);
+
+            if (audioEngine_.serialRoutingEnabled()) {
+                bool open = false;
+                bool hardlink = false;
+                for (const auto& route : audioEdges) {
+                    if (route.from_module_id == object.logical_id() &&
+                        route.to_module_id == soundtable::MASTER_OUTPUT_ID) {
+                        open |= !mutedConnections_.contains(makeConnectionKey(route.as_connection()));
+                        hardlink |= route.is_hardlink;
+                    }
+                }
+                const bool held = activeConnectionHold_ && activeConnectionHold_->is_object_line &&
+                                  activeConnectionHold_->object_id == id;
+                g.setColour(touchCutObjects_.contains(id)
+                    ? juce::Colours::yellow.withAlpha(0.9F)
+                    : hardlink ? juce::Colours::red.withAlpha(0.8F)
+                               : juce::Colours::white.withAlpha(0.7F));
+                paintSerialConnection(g, audioEngine_, object.logical_id(),
+                    {cx, cy}, centre, !open || held, drawWaveformOnLine);
+                continue;
+            }
 
             const juce::Point<float> lineDelta =
                 line.getEnd() - line.getStart();
@@ -729,10 +685,7 @@ void MainComponent::paint(juce::Graphics& g)
                      object.logical_id()) !=
                      audioFrame.modulesWithActiveAudio->end());
 
-            // Dim the line slightly when this instrument is feeding
-            // another one, so the downstream instrument stands out.
-            const float baseAlpha =
-                hasActiveOutgoingConnection ? 0.4F : 0.7F;
+            constexpr float baseAlpha = 0.7F;
 
             // Check if this line is marked for mute toggle (cut).
             const bool isMarkedForCut =
@@ -774,13 +727,9 @@ void MainComponent::paint(juce::Graphics& g)
                     // previous tap-based behaviour but now sourcing the
                     // waveform from the Sampleplay bus voice.
                     bool hasConnectionToMaster = false;
-                    for (const auto& conn : scene_.connections()) {
+                    for (const auto& conn : audioEdges) {
                         if (conn.from_module_id != object.logical_id() ||
                             conn.to_module_id != soundtable::MASTER_OUTPUT_ID) {
-                            continue;
-                        }
-
-                        if (!isAudioConnection(conn)) {
                             continue;
                         }
 
@@ -950,7 +899,7 @@ void MainComponent::paint(juce::Graphics& g)
             bool isRadialMuted = false;
             bool hasHardlinkToMaster = false;
             {
-                for (const auto& conn : scene_.connections()) {
+                for (const auto& conn : audioEdges) {
                     if (conn.from_module_id != object.logical_id() ||
                         conn.to_module_id != soundtable::MASTER_OUTPUT_ID) {
                         continue;
@@ -960,7 +909,7 @@ void MainComponent::paint(juce::Graphics& g)
                         hasHardlinkToMaster = true;
                     }
 
-                    const std::string key = makeConnectionKey(conn);
+                    const std::string key = makeConnectionKey(conn.as_connection());
                     if (mutedConnections_.find(key) !=
                         mutedConnections_.end()) {
                         isRadialMuted = true;
@@ -1212,19 +1161,15 @@ void MainComponent::paint(juce::Graphics& g)
                     // whether we should render a waveform, but
                     // always source the waveform itself from the
                     // Sampleplay bus voice.
-                    for (const auto& conn : scene_.connections()) {
+                    for (const auto& conn : audioEdges) {
                         if (conn.from_module_id !=
                                 object.logical_id() ||
                             conn.to_module_id != soundtable::MASTER_OUTPUT_ID) {
                             continue;
                         }
 
-                        if (!isAudioConnection(conn)) {
-                            continue;
-                        }
-
                         const std::string key =
-                            makeConnectionKey(conn);
+                            makeConnectionKey(conn.as_connection());
                         if (mutedConnections_.find(key) !=
                             mutedConnections_.end()) {
                             continue;
@@ -1385,7 +1330,7 @@ void MainComponent::paint(juce::Graphics& g)
                 continue;
             }
 
-            if (!isRadialMuted && isAudioModule) {
+            if (!isRadialMuted) {
                 bool drewRadial = false;
 
                 // Para módulos consumidores de audio sin barra de
@@ -2158,6 +2103,20 @@ void MainComponent::paintModuleConnections(
         const bool audioConn = derivedState.audioConn;
         const bool involvesSampleplay =
             derivedState.involvesSampleplay;
+
+        if (derivedState.carriesAudio && audioEngine_.serialRoutingEnabled()) {
+            const bool held = activeConnectionHold_ && !activeConnectionHold_->is_object_line &&
+                              activeConnectionHold_->connection_key == connKey;
+            const bool delivers = audioEngine_.serialConnectionOpen(conn.from_module_id,
+                                                                   conn.to_module_id);
+            g.setColour(derivedState.isMarkedForCut
+                ? juce::Colours::yellow.withAlpha(0.9F)
+                : conn.is_hardlink ? juce::Colours::red.withAlpha(0.8F)
+                                   : juce::Colours::white.withAlpha(0.7F));
+            paintSerialConnection(g, audioEngine_, conn.from_module_id, p1, p2,
+                                  isMutedConnection || held || !delivers, drawWaveformOnLine);
+            continue;
+        }
 
         const soundtable::AudioModule* fromModulePtr = nullptr;
         const soundtable::AudioModule* toModulePtr = nullptr;
@@ -2970,55 +2929,6 @@ void MainComponent::paintObjectsAndPanels(
                       nodeRadius,
                       bpmLabelAlpha);
     }
-}
-
-std::unordered_set<std::int64_t>
-MainComponent::computeObjectsWithOutgoingActiveConnection(
-    const std::unordered_map<std::string, std::int64_t>& moduleToObjectId) const
-{
-    std::unordered_set<std::int64_t> result;
-
-    const auto& objects = scene_.objects();
-
-    for (const auto& conn : scene_.connections()) {
-        // Ignore connections that target the invisible Output/master module
-        // (id MASTER_OUTPUT_ID). Auto-wired master connections should not be
-        // treated as "outgoing" for the purpose of hiding generator →
-        // master radials.
-        if (conn.to_module_id == soundtable::MASTER_OUTPUT_ID) {
-            continue;
-        }
-
-        const auto fromIdIt = moduleToObjectId.find(conn.from_module_id);
-        const auto toIdIt = moduleToObjectId.find(conn.to_module_id);
-        if (fromIdIt == moduleToObjectId.end() ||
-            toIdIt == moduleToObjectId.end()) {
-            continue;
-        }
-
-        const auto fromObjIt = objects.find(fromIdIt->second);
-        const auto toObjIt = objects.find(toIdIt->second);
-        if (fromObjIt == objects.end() ||
-            toObjIt == objects.end()) {
-            continue;
-        }
-
-        const auto& fromObj = fromObjIt->second;
-        const auto& toObj = toObjIt->second;
-        if (!isInsideMusicArea(fromObj) ||
-            !isInsideMusicArea(toObj)) {
-            continue;
-        }
-
-        if (!conn.is_hardlink &&
-            !isConnectionGeometricallyActive(fromObj, toObj)) {
-            continue;
-        }
-
-        result.insert(fromIdIt->second);
-    }
-
-    return result;
 }
 
 void MainComponent::paintNodeBodyAndOutline(juce::Graphics& g,

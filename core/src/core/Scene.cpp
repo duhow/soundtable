@@ -1,6 +1,7 @@
 #include "core/Scene.h"
 
 #include <algorithm>
+#include <string_view>
 
 namespace soundtable {
 
@@ -312,6 +313,28 @@ bool Scene::RemoveModule(const std::string& module_id)
   return true;
 }
 
+PortSignalKind Scene::connection_signal_kind(const Connection& connection) const
+{
+  if (const auto* from = FindModule(connection.from_module_id)) {
+    for (const auto& port : from->output_ports()) {
+      if (port.name == connection.from_port_name) {
+        return port.kind;
+      }
+    }
+    if (from->produces_audio()) {
+      return PortSignalKind::kAudio;
+    }
+  }
+  if (const auto* to = FindModule(connection.to_module_id)) {
+    for (const auto& port : to->input_ports()) {
+      if (port.name == connection.to_port_name) {
+        return port.kind;
+      }
+    }
+  }
+  return PortSignalKind::kAudio;
+}
+
 bool Scene::AddConnection(const Connection& connection)
 {
   auto* fromModule = FindModule(connection.from_module_id);
@@ -340,16 +363,43 @@ bool Scene::AddConnection(const Connection& connection)
   // (e.g. Osc → closest Filter) without blocking the implicit
   // module→Output(-1) auto-wiring used to model radial lines and
   // connection-level mute to the master.
-    if (!connection.is_hardlink &&
+  if (!connection.is_hardlink &&
       connection.to_module_id != soundtable::MASTER_OUTPUT_ID) {
+    const auto kind = connection_signal_kind(connection);
     const auto existingOut = std::find_if(
         connections_.cbegin(), connections_.cend(),
-        [&connection](const Connection& c) {
+        [&](const Connection& c) {
           return c.from_module_id == connection.from_module_id &&
-                 c.to_module_id != soundtable::MASTER_OUTPUT_ID;
+                 (c.to_module_id != soundtable::MASTER_OUTPUT_ID ||
+                  (c.is_hardlink && connection_signal_kind(c) == kind));
         });
     if (existingOut != connections_.cend()) {
       return false;
+    }
+
+    // Spatial routing must not create instantaneous feedback. Keep
+    // stored hardlinks intact; an explicit cycle is isolated at render
+    // time instead of turning its nodes into unexpected master sends.
+    if (kind == PortSignalKind::kAudio) {
+      std::vector<std::string_view> pending{connection.to_module_id};
+      std::unordered_set<std::string_view> visited;
+      while (!pending.empty()) {
+        const auto id = pending.back();
+        pending.pop_back();
+        if (id == connection.from_module_id) {
+          return false;
+        }
+        if (!visited.insert(id).second) {
+          continue;
+        }
+        for (const auto& edge : connections_) {
+          if (edge.from_module_id == id &&
+              edge.to_module_id != MASTER_OUTPUT_ID &&
+              connection_signal_kind(edge) == PortSignalKind::kAudio) {
+            pending.push_back(edge.to_module_id);
+          }
+        }
+      }
     }
   }
 
@@ -367,8 +417,40 @@ bool Scene::AddConnection(const Connection& connection)
   }
 
   connections_.push_back(connection);
+  if (connection.is_hardlink) {
+    // Explicit destinations displace automatic routes from the same
+    // output, but not stored implicit Master metadata or other hardlinks.
+    const auto kind = connection_signal_kind(connection);
+    std::erase_if(connections_, [&](const Connection& edge) {
+      return !edge.is_hardlink && edge.from_module_id == connection.from_module_id &&
+             edge.to_module_id != MASTER_OUTPUT_ID && connection_signal_kind(edge) == kind;
+    });
+  }
   ++topologyRevision_;
   return true;
+}
+
+bool Scene::ToggleHardlink(Connection connection)
+{
+  const auto found = std::find(connections_.begin(), connections_.end(), connection);
+  if (found != connections_.end()) {
+    connection = *found;
+    if (connection.is_hardlink) {
+      if (connection.to_module_id != MASTER_OUTPUT_ID) {
+        return RemoveConnection(connection);
+      }
+
+      // Keep mute metadata for a future implicit Master radial. The
+      // current geometry, not a remembered edge, chooses the next route.
+      found->is_hardlink = false;
+      ++topologyRevision_;
+      return true;
+    }
+
+    (void)RemoveConnection(connection);
+  }
+  connection.is_hardlink = true;
+  return AddConnection(connection);
 }
 
 bool Scene::RemoveConnection(const Connection& connection)

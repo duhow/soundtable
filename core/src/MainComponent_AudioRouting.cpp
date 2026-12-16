@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <span>
 #include <unordered_set>
 
 #include "AudioEngine.h"
@@ -94,17 +95,95 @@ void MainComponent::updateAudioRoutingAndVoices(
     const std::unordered_map<std::string, std::int64_t>& moduleToObjectId,
     const float globalVolumeGain)
 {
-    // Compute a global gain for Sampleplay (SoundFont) output. Since
-    // all Sampleplay modules share a single synthesiser instance in
-    // the AudioEngine, we can only mute/stop SoundFont audio
-    // globally. The rule used here is: if there is no Sampleplay
-    // module inside the musical area with its own line to the master
-    // unmuted, then the Sampleplay path gain is set to 0 (hard stop).
-    // Otherwise it follows the master volume. The master visual mute
-    // state (Output tangible) does not gate audio here to avoid
-    // loading patches whose Output starts muted in a completely
-    // silent state.
-    float sampleplayOutputGain = globalVolumeGain;
+    const auto& graph = audioEngine_.audioGraph();
+    const auto masterIsOpen = [&](const std::string& moduleId) {
+        return std::any_of(audioEdges.begin(), audioEdges.end(), [&](const auto& edge) {
+            if (edge.from_module_id != moduleId ||
+                edge.to_module_id != soundtable::MASTER_OUTPUT_ID) {
+                return false;
+            }
+            const auto obj = moduleToObjectId.find(moduleId);
+            if (activeConnectionHold_ && activeConnectionHold_->is_object_line &&
+                obj != moduleToObjectId.end() &&
+                activeConnectionHold_->object_id == obj->second) {
+                return false;
+            }
+            return !mutedConnections_.contains(makeConnectionKey(edge.as_connection()));
+        });
+    };
+
+    const auto findActiveObject = [&](const std::string& id)
+        -> const soundtable::ObjectInstance* {
+        const auto key = moduleToObjectId.find(id);
+        if (key == moduleToObjectId.end()) {
+            return nullptr;
+        }
+        const auto object = objects.find(key->second);
+        return object != objects.end() && isInsideMusicArea(object->second)
+            ? &object->second : nullptr;
+    };
+    using Stage = AudioEngine::SerialStage;
+    AudioEngine::SerialStages serialStages;
+    bool hasActiveSerialModule = false;
+    for (const auto& [id, node] : graph.nodes()) {
+        if (id == soundtable::MASTER_OUTPUT_ID || node.is_global_controller ||
+            !(node.produces_audio || node.consumes_audio)) {
+            continue;
+        }
+        if (findActiveObject(id) == nullptr) {
+            continue;
+        }
+        auto& stage = serialStages[id];
+        const auto& module = *modules.at(id);
+        hasActiveSerialModule = true;
+        if (const auto* filter = dynamic_cast<const soundtable::FilterModule*>(&module)) {
+            stage.kind = Stage::Kind::kFilter;
+            stage.mode = filter->current_mode()->id;
+            stage.frequency = static_cast<float>(filter->base_frequency_hz() +
+                filter->frequency_range_hz() * juce::jlimit(0.0F, 1.0F,
+                    filter->GetParameterOrDefault("freq", filter->default_parameter_value("freq"))));
+            stage.resonance = 0.5F + 9.5F * filter->GetParameterOrDefault(
+                "q", filter->default_parameter_value("q"));
+        } else if (const auto* effect = dynamic_cast<const soundtable::DelayModule*>(&module)) {
+            const auto* mode = effect->current_mode();
+            const auto type = mode != nullptr ? mode->type : std::string{};
+            if (type != "delay" && type != "feedback" && type != "reverb") {
+                continue; // This mode has no DSP implementation.
+            }
+            stage.kind = type == "reverb" ? Stage::Kind::kReverb : Stage::Kind::kDelay;
+            stage.time = juce::jlimit(0.0F, 1.0F, effect->GetParameterOrDefault("delay", 0.66F));
+            stage.feedback = juce::jlimit(0.0F, type == "reverb" ? 1.0F : 0.95F,
+                effect->GetParameterOrDefault("fb", 0.5F));
+            stage.gain = juce::jlimit(0.0F, 1.0F, effect->GetParameterOrDefault("gain", 1.0F));
+        } else if (const auto* sample = dynamic_cast<const soundtable::SampleplayModule*>(&module)) {
+            stage.kind = Stage::Kind::kSampleplay;
+            stage.soundfont = sample->soundfont_path();
+            stage.gain = globalVolumeGain;
+        }
+    }
+
+    soundtable::AudioRenderPlan serialPlan;
+    if (hasActiveSerialModule) {
+        serialPlan = soundtable::AudioRenderPlan::Build(graph, [&](const auto& edge) {
+            const auto* from = findActiveObject(edge.from_module_id);
+            if (from == nullptr) {
+                return false;
+            }
+            if (edge.to_module_id == soundtable::MASTER_OUTPUT_ID) {
+                return masterIsOpen(edge.from_module_id);
+            }
+            const auto* to = findActiveObject(edge.to_module_id);
+            const auto key = makeConnectionKey(edge.as_connection());
+            return to != nullptr && !mutedConnections_.contains(key) &&
+                (edge.is_hardlink || isConnectionGeometricallyActive(*from, *to)) &&
+                (!activeConnectionHold_ || activeConnectionHold_->is_object_line ||
+                 activeConnectionHold_->connection_key != key);
+        }, [&](const auto& node) { return serialStages.contains(node.id); });
+    }
+    const bool serialRendering = !serialPlan.nodes().empty();
+    const auto legacyVoiceEdges = serialRendering
+        ? std::span<const soundtable::AudioGraph::Edge>{} : std::span{audioEdges};
+    AudioEngine::SerialVoices serialVoices;
 
     struct DelaySelection {
         bool active{false};
@@ -112,10 +191,10 @@ void MainComponent::updateAudioRoutingAndVoices(
         float feedback{0.0F};
         float reverbAmount{0.0F};
         float wetGain{1.0F};
-        bool includeSampleplay{false};
+        std::unordered_set<std::string> effectModuleIds;
+        std::unordered_set<std::string> sampleplayModuleIds;
         std::unordered_set<std::string> voiceModuleIdSet;
         std::unordered_set<std::string> loopModuleIdSet;
-        std::vector<std::string> voiceModuleIds;
         std::vector<std::string> loopModuleIds;
     } delaySelectionFeedback, delaySelectionReverb;
 
@@ -162,77 +241,6 @@ void MainComponent::updateAudioRoutingAndVoices(
             }
         }
     }
-
-    if (!holdBlocksSampleplay) {
-        // Consider the Sampleplay path muted if **all** effective
-        // routes from Sampleplay modules to the master are muted at
-        // connection level. A Sampleplay module is considered routed
-        // to master when it has an auto-wired connection to
-        // Output (-1); muting that connection is equivalent to
-        // muting its radial line.
-        bool hasUnmutedSampleplay = false;
-
-        for (const auto& [objId, obj] : objects) {
-            juce::ignoreUnused(objId);
-
-            const auto modIt = modules.find(obj.logical_id());
-            if (modIt == modules.end() || modIt->second == nullptr) {
-                continue;
-            }
-
-            auto* module = modIt->second.get();
-            if (!module->is<soundtable::SampleplayModule>()) {
-                continue;
-            }
-
-            if (!isInsideMusicArea(obj)) {
-                continue;
-            }
-
-            // Find the implicit connection Sampleplay ->
-            // Output (MASTER_OUTPUT_ID) using the audio graph so we
-            // only consider audio routes.
-            bool routeToMasterMuted = true;  // Assume muted until a
-                                             // non-muted route is
-                                             // found.
-            for (const auto& edge : audioEdges) {
-                if (edge.from_module_id != module->id() ||
-                    edge.to_module_id != soundtable::MASTER_OUTPUT_ID) {
-                    continue;
-                }
-
-                soundtable::Connection tmpConn{
-                    edge.from_module_id,
-                    edge.from_port_name,
-                    edge.to_module_id,
-                    edge.to_port_name,
-                    edge.is_hardlink};
-
-                const std::string key = makeConnectionKey(tmpConn);
-                const bool connIsMuted =
-                    mutedConnections_.find(key) !=
-                    mutedConnections_.end();
-
-                if (!connIsMuted) {
-                    routeToMasterMuted = false;
-                    break;
-                }
-            }
-
-            if (!routeToMasterMuted) {
-                hasUnmutedSampleplay = true;
-                break;
-            }
-        }
-
-        if (!hasUnmutedSampleplay) {
-            sampleplayOutputGain = 0.0F;
-        }
-    } else {
-        sampleplayOutputGain = 0.0F;
-    }
-
-    audioEngine_.setSampleplayOutputGain(sampleplayOutputGain);
 
     // Configure optional Delay / Reverb FX buses based on all active
     // DelayModule instances inside the musical area. Each Delay module
@@ -306,8 +314,9 @@ void MainComponent::updateAudioRoutingAndVoices(
                         edge.to_port_name,
                         edge.is_hardlink};
                     const std::string key = makeConnectionKey(tmpConn);
-                    if (mutedConnections_.find(key) !=
-                        mutedConnections_.end()) {
+                    if (mutedConnections_.contains(key) ||
+                        (activeConnectionHold_ && !activeConnectionHold_->is_object_line &&
+                         activeConnectionHold_->connection_key == key)) {
                         continue;
                     }
 
@@ -320,14 +329,9 @@ void MainComponent::updateAudioRoutingAndVoices(
                                 sourceModule->id());
                         }
                     } else if (sourceModule->is<soundtable::SampleplayModule>()) {
-                        selection.includeSampleplay = true;
+                        selection.sampleplayModuleIds.insert(sourceModule->id());
                     } else {
-                        if (selection.voiceModuleIdSet
-                                .insert(sourceModule->id())
-                                .second) {
-                            selection.voiceModuleIds.push_back(
-                                sourceModule->id());
-                        }
+                        selection.voiceModuleIdSet.insert(sourceModule->id());
                     }
                 }
             };
@@ -351,34 +355,7 @@ void MainComponent::updateAudioRoutingAndVoices(
                 continue;
             }
 
-            bool hasMasterRoute = false;
-            bool masterRouteMuted = true;
-
-            for (const auto& edge : audioEdges) {
-                if (edge.from_module_id != delayModule->id() ||
-                    edge.to_module_id != soundtable::MASTER_OUTPUT_ID) {
-                    continue;
-                }
-
-                hasMasterRoute = true;
-
-                soundtable::Connection tmpConn{
-                    edge.from_module_id,
-                    edge.from_port_name,
-                    edge.to_module_id,
-                    edge.to_port_name,
-                    edge.is_hardlink};
-                const std::string key = makeConnectionKey(tmpConn);
-                const bool connIsMuted =
-                    mutedConnections_.find(key) !=
-                    mutedConnections_.end();
-                if (!connIsMuted) {
-                    masterRouteMuted = false;
-                    break;
-                }
-            }
-
-            if (!hasMasterRoute || masterRouteMuted) {
+            if (!masterIsOpen(delayModule->id())) {
                 continue;
             }
 
@@ -397,6 +374,7 @@ void MainComponent::updateAudioRoutingAndVoices(
 
             maybeInitialiseSelection(*selection, *delayModule,
                                      selection == &delaySelectionReverb);
+            selection->effectModuleIds.insert(delayModule->id());
             accumulateDelaySources(delayModule, obj, *selection);
         }
     }
@@ -405,17 +383,18 @@ void MainComponent::updateAudioRoutingAndVoices(
     // based on the current Scene and routing. Loops keep running
     // even when their radial to the master is muted; here we only
     // gate the gain passed to the AudioEngine.
-    for (const auto& [objId, obj] : objects) {
+    const auto publishLoop = [&](const soundtable::ObjectInstance& obj,
+                                 const std::string& selectedFilterId) {
         const auto modIt = modules.find(obj.logical_id());
         if (modIt == modules.end() || modIt->second == nullptr) {
-            continue;
+            return;
         }
 
         auto* module = modIt->second.get();
         auto* loopModule =
             dynamic_cast<soundtable::LoopModule*>(module);
         if (loopModule == nullptr) {
-            continue;
+            return;
         }
 
         // Envelope parameters for this Loop module as loaded from
@@ -433,7 +412,7 @@ void MainComponent::updateAudioRoutingAndVoices(
         if (activeConnectionHold_.has_value()) {
             const auto& hold = *activeConnectionHold_;
 
-            if (hold.is_object_line && hold.object_id == objId) {
+            if (hold.is_object_line && hold.object_id == obj.tracking_id()) {
                 isHeldForLoop = true;
             } else if (!hold.is_object_line &&
                        !hold.connection_key.empty()) {
@@ -465,33 +444,12 @@ void MainComponent::updateAudioRoutingAndVoices(
                                              loopEnv.decay,
                                              loopEnv.duration,
                                              loopEnv.release,
-                                             /*routeThroughFilter=*/false);
-            continue;
+                                             /*routeThroughFilter=*/false,
+                                             /*mixToMaster=*/false);
+            return;
         }
 
-        // Determine whether the implicit Loop → Output(master)
-        // connection is muted at connection level.
-        bool routeToMasterMuted = true;
-        for (const auto& edge : audioEdges) {
-            if (edge.from_module_id != loopModule->id() ||
-                edge.to_module_id != soundtable::MASTER_OUTPUT_ID) {
-                continue;
-            }
-
-            soundtable::Connection tmpConn{edge.from_module_id,
-                                       edge.from_port_name,
-                                       edge.to_module_id,
-                                       edge.to_port_name,
-                                       edge.is_hardlink};
-            const std::string key = makeConnectionKey(tmpConn);
-            const bool connIsMuted =
-                mutedConnections_.find(key) !=
-                mutedConnections_.end();
-            if (!connIsMuted) {
-                routeToMasterMuted = false;
-                break;
-            }
-        }
+        const bool mixLoopToMaster = masterIsOpen(loopModule->id());
 
         float ampParam = loopModule->GetParameterOrDefault(
             "amp", 1.0F);
@@ -506,7 +464,7 @@ void MainComponent::updateAudioRoutingAndVoices(
             loopGain = linear * globalVolumeGain;
         }
 
-        if (routeToMasterMuted || isHeldForLoop) {
+        if (isHeldForLoop && !serialRendering) {
             loopGain = 0.0F;
         }
 
@@ -514,14 +472,12 @@ void MainComponent::updateAudioRoutingAndVoices(
         // least one active Filter module via an audio edge that is
         // inside the musical area, respects the geometric cone for
         // dynamic links and is not muted at connection level. Only
-        // such loops should be processed by the global Loop bus
-        // filter; the rest bypass the bus and mix directly to the
-        // master so that connecting a single Loop → Filter does not
-        // unintentionally filter all Loop instances.
+        // such loops feed the global Loop bus filter. Unfiltered loops
+        // may feed a terminal FX bus or their own radial, but not both.
         bool routeThroughLoopFilter = false;
         for (const auto& edge : audioEdges) {
             if (edge.from_module_id != loopModule->id() ||
-                edge.to_module_id == soundtable::MASTER_OUTPUT_ID) {
+                edge.to_module_id != selectedFilterId) {
                 continue;
             }
 
@@ -594,12 +550,15 @@ void MainComponent::updateAudioRoutingAndVoices(
                  loopEnv.decay,
                  loopEnv.duration,
                  loopEnv.release,
-                 routeThroughLoopFilter);
+                 routeThroughLoopFilter, mixLoopToMaster);
 
-        if (loopGain > 0.0F) {
+        if (loopGain > 0.0F &&
+            (mixLoopToMaster || routeThroughLoopFilter ||
+             delaySelectionFeedback.loopModuleIdSet.contains(loopModule->id()) ||
+             delaySelectionReverb.loopModuleIdSet.contains(loopModule->id()))) {
             modulesWithActiveAudio_.insert(loopModule->id());
         }
-    }
+    };
 
     // Configure optional filters on the global Sampleplay and Loop
     // paths when there are active Sampleplay   Filter or Loop  
@@ -613,6 +572,7 @@ void MainComponent::updateAudioRoutingAndVoices(
     double sampleplayFilterCutoffHz = 0.0;
     float sampleplayFilterQ = 0.7071F;
     std::string sampleplayFilterModuleId;
+    std::unordered_map<std::string, std::unordered_set<std::string>> sampleplayFilterInputs;
     {
         const soundtable::FilterModule* bestFilter = nullptr;
         float bestDistSq = std::numeric_limits<float>::max();
@@ -690,6 +650,13 @@ void MainComponent::updateAudioRoutingAndVoices(
                 if (connIsMuted) {
                     continue;
                 }
+
+                if (!masterIsOpen(candidateFilter->id()) &&
+                    !delaySelectionFeedback.voiceModuleIdSet.contains(candidateFilter->id()) &&
+                    !delaySelectionReverb.voiceModuleIdSet.contains(candidateFilter->id())) {
+                    continue;
+                }
+                sampleplayFilterInputs[candidateFilter->id()].insert(srcModule->id());
 
                 const float dx = destObj.x() - obj.x();
                 const float dy = destObj.y() - obj.y();
@@ -851,13 +818,50 @@ void MainComponent::updateAudioRoutingAndVoices(
                                      sampleplayFilterQ);
     audioEngine_.setLoopFilter(loopFilterMode,
                                loopFilterCutoffHz,
-                               loopFilterQ);
+                               loopFilterQ, masterIsOpen(loopFilterModuleId));
+    for (const auto& entry : objects) {
+        publishLoop(entry.second, loopFilterModuleId);
+    }
 
     // Expose the currently selected bus filters to the visual layer
     // so that Filter modules driving Sampleplay/Loop can render
     // their radials from the corresponding bus Voices.
     currentSampleplayFilterModuleId_ = sampleplayFilterModuleId;
     currentLoopFilterModuleId_ = loopFilterModuleId;
+
+    // The serial renderer schedules each Sampleplay independently.
+    // Keep bus-specific admission only for the legacy renderer.
+    sampleplayRoutedModules_.clear();
+    bool mixSampleplayToMaster = false;
+    if (serialRendering) {
+        for (const auto& [id, stage] : serialStages) {
+            if (stage.kind == Stage::Kind::kSampleplay) {
+                sampleplayRoutedModules_.insert(id);
+            }
+        }
+    } else if (!sampleplayFilterModuleId.empty()) {
+        sampleplayRoutedModules_ = std::move(sampleplayFilterInputs.at(sampleplayFilterModuleId));
+        mixSampleplayToMaster = masterIsOpen(sampleplayFilterModuleId);
+    } else {
+        for (const auto& entry : objects) {
+            const auto& object = entry.second;
+            const auto mod = modules.find(object.logical_id());
+            if (isInsideMusicArea(object) && mod != modules.end() && mod->second &&
+                mod->second->is<soundtable::SampleplayModule>() &&
+                masterIsOpen(object.logical_id())) {
+                sampleplayRoutedModules_.insert(object.logical_id());
+            }
+        }
+        mixSampleplayToMaster = !sampleplayRoutedModules_.empty();
+        if (!mixSampleplayToMaster) {
+            sampleplayRoutedModules_ = delaySelectionFeedback.sampleplayModuleIds;
+            sampleplayRoutedModules_.insert(delaySelectionReverb.sampleplayModuleIds.begin(),
+                                            delaySelectionReverb.sampleplayModuleIds.end());
+        }
+    }
+    audioEngine_.setSampleplayOutputGain(
+        !holdBlocksSampleplay && !sampleplayRoutedModules_.empty() ? globalVolumeGain : 0.0F,
+        mixSampleplayToMaster);
 
     // Emit a compact log line with the effective bus filter
     // configuration when it changes so routing issues can be
@@ -926,6 +930,9 @@ void MainComponent::updateAudioRoutingAndVoices(
         double frequency{0.0};
         float level{0.0F};
         int waveform{0};
+        bool mixToMaster{false};
+        bool feedEffects{false};
+        const soundtable::AudioModule* downstream{nullptr};
     };
 
     VoiceParams voices[AudioEngine::kMaxVoices];
@@ -955,47 +962,9 @@ void MainComponent::updateAudioRoutingAndVoices(
             continue;
         }
 
-        // A generator is considered muted at source when all its
-        // effective routes to the master are muted at connection
-        // level. This is modelled as the auto-wired connection from
-        // the generator to the invisible Output (MASTER_OUTPUT_ID);
-        // muting that connection is equivalent to muting the radial
-        // line.
-        bool srcMuted = false;
-        {
-            bool hasMasterRoute = false;
-            bool masterRouteMuted = true;  // assume muted until proven otherwise
-
-            for (const auto& edge : audioEdges) {
-                if (edge.from_module_id != module->id() ||
-                    edge.to_module_id != soundtable::MASTER_OUTPUT_ID) {
-                    continue;
-                }
-
-                hasMasterRoute = true;
-
-                soundtable::Connection tmpConn{
-                    edge.from_module_id,
-                    edge.from_port_name,
-                    edge.to_module_id,
-                    edge.to_port_name,
-                    edge.is_hardlink};
-
-                const std::string key = makeConnectionKey(tmpConn);
-                const bool connIsMuted =
-                    mutedConnections_.find(key) !=
-                    mutedConnections_.end();
-                if (!connIsMuted) {
-                    masterRouteMuted = false;
-                    break;
-                }
-            }
-
-            // If there is an explicit route to master and it is
-            // muted, treat the source as muted; otherwise it is
-            // unmuted.
-            srcMuted = hasMasterRoute && masterRouteMuted;
-        }
+        const bool directSource = graph.routes_directly_to_master(module->id());
+        const bool srcMuted =
+            !serialRendering && directSource && !masterIsOpen(module->id());
 
         // Build all downstream routes from this generator according to
         // the current connection graph, respecting the musical area,
@@ -1014,7 +983,7 @@ void MainComponent::updateAudioRoutingAndVoices(
         std::vector<GeneratorRoute> routes;
         routes.reserve(4U);
 
-        for (const auto& edge : audioEdges) {
+        for (const auto& edge : legacyVoiceEdges) {
             // Skip auto-wired connections from generators to the
             // invisible Output/master module (id MASTER_OUTPUT_ID).
             // The current runtime does not model the Output module as
@@ -1078,11 +1047,12 @@ void MainComponent::updateAudioRoutingAndVoices(
             routes.push_back(std::move(route));
         }
 
-        // If a generator has no explicit downstream routes (for
-        // example only the implicit auto-wired connection to the
-        // master), we still treat it as a single direct chain so that
-        // its own level and mute state drive one voice.
+        // A muted, inactive or unavailable downstream connection must
+        // never turn into a direct-to-master fallback.
         if (routes.empty()) {
+            if (!(serialRendering || directSource)) {
+                continue;
+            }
             routes.emplace_back();
         }
 
@@ -1104,7 +1074,12 @@ void MainComponent::updateAudioRoutingAndVoices(
             const auto* downstreamModule = route.module;
             const bool downstreamInside = route.inside;
 
-            bool downstreamMutedToMaster = false;
+            const auto& outputId =
+                downstreamModule != nullptr ? downstreamModule->id() : module->id();
+            const bool outputIsTerminal = graph.routes_directly_to_master(outputId);
+            const bool outputIsOpen = outputIsTerminal && masterIsOpen(outputId);
+            const bool downstreamMutedToMaster =
+                downstreamModule != nullptr && outputIsTerminal && !outputIsOpen;
 
             // Base gain comes from the module's own `gain`
             // parameter (white handle). For Oscillator modules, an
@@ -1117,47 +1092,6 @@ void MainComponent::updateAudioRoutingAndVoices(
             float gainParam = userGainParam;
 
             if (downstreamModule != nullptr && downstreamInside) {
-                // A downstream module can also be effectively muted if
-                // all of its routes to the master Output (-1) are
-                // muted. When the generator feeds such a module (for
-                // example two Oscillators both feeding a Filter whose
-                // radial line is muted), the entire chain must be
-                // considered silent even if the generator's own radial
-                // is unmuted.
-                {
-                    bool hasMasterRoute = false;
-                    bool masterRouteMuted = true;
-
-                    for (const auto& edge : audioEdges) {
-                        if (edge.from_module_id !=
-                                downstreamModule->id() ||
-                            edge.to_module_id != "-1") {
-                            continue;
-                        }
-
-                        hasMasterRoute = true;
-
-                        soundtable::Connection tmpConn{
-                            edge.from_module_id,
-                            edge.from_port_name,
-                            edge.to_module_id,
-                            edge.to_port_name,
-                            edge.is_hardlink};
-
-                        const std::string key = makeConnectionKey(tmpConn);
-                        const bool connIsMuted =
-                            mutedConnections_.find(key) !=
-                            mutedConnections_.end();
-                        if (!connIsMuted) {
-                            masterRouteMuted = false;
-                            break;
-                        }
-                    }
-
-                    downstreamMutedToMaster =
-                        hasMasterRoute && masterRouteMuted;
-                }
-
                 // For most audio modules, let the downstream module's
                 // gain control the chain level. Filters are treated
                 // specially: their right-hand control represents
@@ -1197,7 +1131,7 @@ void MainComponent::updateAudioRoutingAndVoices(
             // Check if this chain is being held for temporary mute
             // visualization. During hold, we still want to process
             // audio (for waveform capture) but with zero output level.
-            const bool isBeingHeld = activeConnectionHold_.has_value() &&
+            const bool isBeingHeld = !serialRendering && activeConnectionHold_.has_value() &&
                                      ((activeConnectionHold_->is_object_line &&
                                        activeConnectionHold_->object_id ==
                                            objId) ||
@@ -1222,6 +1156,13 @@ void MainComponent::updateAudioRoutingAndVoices(
                         ? 0.0F
                         : (calculatedLevel * globalVolumeGain);
                 voices[voiceIndex].level = outputLevel;
+                voices[voiceIndex].downstream = downstreamModule;
+                voices[voiceIndex].feedEffects =
+                    !route.connectionMuted && !isBeingHeld;
+                voices[voiceIndex].mixToMaster = outputIsOpen &&
+                    !route.connectionMuted && !isBeingHeld &&
+                    !(downstreamModule != nullptr &&
+                      downstreamModule->is<soundtable::DelayModule>());
                 if (oscModule != nullptr) {
                     oscillatorVoiceRoutes_[static_cast<std::size_t>(
                         voiceIndex)] = {module->id(), sequencerControlsVolume_,
@@ -1254,6 +1195,9 @@ void MainComponent::updateAudioRoutingAndVoices(
 #endif  // !defined(NDEBUG)
 
                 const int assignedVoice = voiceIndex;
+                if (serialRendering) {
+                    serialVoices[static_cast<std::size_t>(assignedVoice)] = module->id();
+                }
                 ++voiceIndex;
 
                 // Configure optional per-voice filter when the
@@ -1382,11 +1326,15 @@ void MainComponent::updateAudioRoutingAndVoices(
     // from the scene stop producing sound.
     for (int v = 0; v < AudioEngine::kMaxVoices; ++v) {
         if (v < voiceIndex) {
-            audioEngine_.setVoice(v, voices[v].frequency, voices[v].level);
+            audioEngine_.setVoice(v, voices[v].frequency, voices[v].level,
+                                  voices[v].mixToMaster);
         } else {
-            audioEngine_.setVoice(v, 0.0, 0.0F);
+            audioEngine_.setVoice(v, 0.0, 0.0F, false);
         }
     }
+    audioEngine_.publishSerialRouting(std::move(serialPlan),
+        serialRendering ? std::move(serialStages) : AudioEngine::SerialStages{},
+        std::move(serialVoices));
 
     // Synchronise the per-connection visual source map with the
     // current Scene, modules and module→voice mapping. This allows
@@ -1404,23 +1352,22 @@ void MainComponent::updateAudioRoutingAndVoices(
                 return false;
             }
 
-            config.includeSampleplayBus = selection.includeSampleplay;
+            if (!sampleplayFilterModuleId.empty()) {
+                config.includeSampleplayBus =
+                    selection.voiceModuleIdSet.contains(sampleplayFilterModuleId);
+            } else if (!mixSampleplayToMaster) {
+                config.includeSampleplayBus = !selection.sampleplayModuleIds.empty();
+            }
+            config.includeFilteredLoopBus =
+                selection.voiceModuleIdSet.contains(loopFilterModuleId);
 
-            for (const auto& moduleId : selection.voiceModuleIds) {
-                const auto voiceIt = moduleVoiceIndex_.find(moduleId);
-                if (voiceIt == moduleVoiceIndex_.end()) {
-                    continue;
+            for (int v = 0; v < voiceIndex && v < 32; ++v) {
+                const auto* downstream = voices[v].downstream;
+                if (voices[v].feedEffects && downstream != nullptr &&
+                    (selection.effectModuleIds.contains(downstream->id()) ||
+                     selection.voiceModuleIdSet.contains(downstream->id()))) {
+                    config.voiceMask |= (1u << static_cast<unsigned int>(v));
                 }
-
-                const int resolvedVoice = voiceIt->second;
-                if (resolvedVoice < 0 ||
-                    resolvedVoice >= AudioEngine::kMaxVoices ||
-                    resolvedVoice >= 32) {
-                    continue;
-                }
-
-                config.voiceMask |=
-                    (1u << static_cast<unsigned int>(resolvedVoice));
             }
 
             for (const auto& loopId : selection.loopModuleIds) {
@@ -1434,7 +1381,8 @@ void MainComponent::updateAudioRoutingAndVoices(
                 ++config.loopTargetCount;
             }
 
-                 return config.includeSampleplayBus || config.voiceMask != 0 ||
+            return config.includeSampleplayBus || config.includeFilteredLoopBus ||
+                     config.voiceMask != 0 ||
                      config.loopTargetCount > 0 || config.applyToGlobalMix;
         };
 

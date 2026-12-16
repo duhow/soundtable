@@ -365,6 +365,8 @@ class Scene {
 
   // Connection management.
   bool AddConnection(const Connection& connection);
+  bool ToggleHardlink(Connection connection);
+  [[nodiscard]] PortSignalKind connection_signal_kind(const Connection& connection) const;
   bool RemoveConnection(const Connection& connection);
   bool RemoveConnection(const std::string& from_module_id,
                         const std::string& from_port_name,

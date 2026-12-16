@@ -138,6 +138,7 @@ target_sources(${PROJECT_NAME}
         src/ResourceManager.h
         src/SoundtableLookAndFeel.cpp
         src/AudioEngine.cpp
+        src/AudioEngine_Routing.cpp
         src/AudioEngine.h
         src/TrackingOscReceiver.cpp
         src/TrackingOscReceiver.h

@@ -105,11 +105,6 @@ private:
                                 juce::Point<float> centre,
                                 const void* visualFrameState) const;
 
-    [[nodiscard]] std::unordered_set<std::int64_t>
-    computeObjectsWithOutgoingActiveConnection(
-        const std::unordered_map<std::string, std::int64_t>&
-            moduleToObjectId) const;
-
     [[nodiscard]] bool isInsideMusicArea(
         const soundtable::ObjectInstance& obj) const;
 
@@ -204,13 +199,9 @@ private:
     // detect new collision events as objects move.
     std::unordered_set<std::string> activeHardlinkCollisions_;
 
-    // Module-level pairs for which an existing dynamic connection has been
-    // temporarily promoted to a hardlink. When the hardlink is toggled
-    // off again, these pairs restore their original non-hardlink
-    // connection instead of removing it entirely.
-    std::unordered_set<std::string> promotedHardlinkPairs_;
-
     std::optional<std::uint64_t> audioGraphRevision_;
+    std::optional<std::uint64_t> audioGraphGeometryRevision_;
+    std::unordered_set<std::string> activeAudioGraphModules_;
     std::optional<std::uint64_t> musicAreaRevision_;
 
     struct SpatialRoutingInputs {
@@ -403,6 +394,7 @@ private:
     // should reflect the corresponding bus waveform (FX output)
     // instead of only aggregating its raw inputs.
     std::string currentSampleplayFilterModuleId_{};
+    std::unordered_set<std::string> sampleplayRoutedModules_;
     std::string currentLoopFilterModuleId_{};
 
     struct BusFilterLogState {
@@ -675,7 +667,6 @@ private:
     // Prepare numeric beat and sequencer notes; dispatch belongs to audio.
     void prepareSampleplaySchedule(
         const std::vector<soundtable::AudioGraph::Edge>& graphEdges,
-        const std::vector<soundtable::AudioGraph::Edge>& audioEdges,
         const GeometryCache& geometry, float globalVolumeGain);
     soundtable::SampleplaySequencePlan sampleplayPlanScratch_;
 

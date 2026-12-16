@@ -151,11 +151,14 @@ void AudioEngine::audioDeviceAboutToStart(juce::AudioIODevice* device)
     const double sr =
         (device != nullptr) ? device->getCurrentSampleRate() : 44100.0;
     sampleRate_ = sr > 0.0 ? sr : 44100.0;
+    serialSampleRate_.store(sampleRate_, std::memory_order_relaxed);
     sampleplaySynth_->setSampleRate(sampleRate_);
 
     // The device manager splits larger blocks to this size before dispatch.
     const auto blockSize = static_cast<std::size_t>(
         device != nullptr ? std::max(0, device->getCurrentBufferSizeSamples()) : 0);
+    serialBlockSize_.store(blockSize, std::memory_order_relaxed);
+    serialDeviceGeneration_.fetch_add(1, std::memory_order_release);
     sampleplayLeft_.resize(blockSize);
     sampleplayRight_.resize(blockSize);
 
@@ -241,6 +244,16 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
     // or muted but the device is still running).
     const double bpmForTransport = static_cast<double>(
         loopGlobalBpm_.load(std::memory_order_relaxed));
+    auto* serial = renderSerialRouting_.adoptLatest(
+        [](SerialRouting&, SerialRouting&) noexcept {});
+    if (serial != nullptr &&
+        (serial->nodes.empty() || serial->deviceGeneration !=
+                                  serialDeviceGeneration_.load(std::memory_order_relaxed))) {
+        serial = nullptr;
+    }
+    if (serial != nullptr) {
+        prepareSerialBlock(*serial, bpmForTransport);
+    }
     soundtable::TransportRenderBlock transport{
         transportBeatsInternal_, 0.0, numSamples};
     if (bpmForTransport > 0.0) {
@@ -285,7 +298,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
     bool voiceHasWork = false;
     for (int v = 0; v < voiceCount; ++v) {
         auto& voice = voices_[v];
-        voiceFilterOn[v] = voice.filter.apply(sampleRate_, filters_[v]);
+        voiceFilterOn[v] = serial == nullptr && voice.filter.apply(sampleRate_, filters_[v]);
         voiceHasWork = voiceHasWork || voiceFilterOn[v] ||
             voice.frequency.load(std::memory_order_relaxed) > 0.0 ||
             voice.level.load(std::memory_order_relaxed) > 0.0F ||
@@ -299,7 +312,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
         spBus.control.apply(sampleRate_, spBus.filterL, &spBus.filterR);
     const bool loopFilterOn =
         loopBus.control.apply(sampleRate_, loopBus.filterL, &loopBus.filterR);
-    const bool sampleplayHasWork = sampleplaySynth_->prepareBlock();
+    const bool sampleplayHasWork = serial == nullptr && sampleplaySynth_->prepareBlock();
 
     auto* sampleplaySchedule = sampleplaySchedule_.adoptLatest(
         [](SampleplaySchedule&, const SampleplaySchedule&) noexcept {});
@@ -329,8 +342,9 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
             }
             crossings[crossingCount] = {offset, nextSampleplayGridStep_++};
         }
-        const bool fontReady = sampleplaySchedule != nullptr && fontGeneration != 0 &&
-            sampleplaySchedule->fontGeneration == fontGeneration;
+        const bool fontReady = sampleplaySchedule != nullptr &&
+            (serial != nullptr || (fontGeneration != 0 &&
+                                   sampleplaySchedule->fontGeneration == fontGeneration));
         if (gridOffset(nextSampleplayGridStep_) < numSamples) {
             // More crossings than the render budget: do not replay a
             // missed event on the next block.
@@ -345,6 +359,10 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
             using Plan = soundtable::SampleplaySequencePlan;
             const auto append = [&](const auto& notes, const int offset) {
                 for (const auto& note : notes) {
+                    if (serial != nullptr) {
+                        queueSerialNote(*serial, note, offset);
+                        continue;
+                    }
                     if (timedNoteCount == timedNotes.size()) {
                         sampleplayScheduleOverflow_.store(true, std::memory_order_relaxed);
                         return;
@@ -393,17 +411,20 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
     bool pendingRetrigger[kMaxVoices]{};
     std::size_t nextCrossing = 0;
     const bool renderSampleplay = sampleplayHasWork || timedNoteCount != 0;
+    if (serial != nullptr) {
+        renderSerialSampleplay(*serial, numSamples);
+    }
 
-    const bool delayBusActive =
+    const bool delayBusActive = serial == nullptr &&
         delayBus_.active.load(std::memory_order_relaxed) != 0;
-    const bool reverbBusActive =
+    const bool reverbBusActive = serial == nullptr &&
         reverbBus_.active.load(std::memory_order_relaxed) != 0;
     const bool fxHasTail =
         delayTailSamplesRemaining_.load(std::memory_order_relaxed) > 0 ||
         reverbTailSamplesRemaining_.load(std::memory_order_relaxed) > 0;
     // Keep an enabled effect running even before a new source arrives:
     // re-enabling a bus can expose history retained during bypass.
-    const bool hasRenderWork = voiceHasWork || loopHasWork || renderSampleplay ||
+    const bool hasRenderWork = serial != nullptr || voiceHasWork || loopHasWork || renderSampleplay ||
         sampleplayFilterOn || loopFilterOn || delayBusActive ||
         reverbBusActive || fxHasTail;
 
@@ -437,6 +458,10 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
     // the Sampleplay module line to the master is muted).
     const float spGain =
         sampleplayOutputGain_.load(std::memory_order_relaxed);
+    const bool sampleplayMixToMaster =
+        sampleplayMixToMaster_.load(std::memory_order_relaxed);
+    const bool filteredLoopsMixToMaster =
+        filteredLoopsMixToMaster_.load(std::memory_order_relaxed);
     if (renderSampleplay && spGain < 0.999F) {
         const float clamped = juce::jlimit(0.0F, 1.0F, spGain);
         for (int i = 0; i < numSamples; ++i) {
@@ -509,8 +534,10 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
             delayBus_.loopTargetHashes[static_cast<std::size_t>(i)].load(
                 std::memory_order_relaxed);
     }
+    const bool delayTargetsFilteredLoop = delayBusActive &&
+        delayBus_.includeFilteredLoops.load(std::memory_order_relaxed);
     const bool delayTargetsLoop =
-        delayBusActive && delayLoopTargetCount > 0;
+        delayBusActive && (delayLoopTargetCount > 0 || delayTargetsFilteredLoop);
 
     const int configuredReverbLoopTargets =
         reverbBus_.loopTargetCount.load(std::memory_order_relaxed);
@@ -523,8 +550,10 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
             reverbBus_.loopTargetHashes[static_cast<std::size_t>(i)].load(
                 std::memory_order_relaxed);
     }
+    const bool reverbTargetsFilteredLoop = reverbBusActive &&
+        reverbBus_.includeFilteredLoops.load(std::memory_order_relaxed);
     const bool reverbTargetsLoop =
-        reverbBusActive && reverbLoopTargetCount > 0;
+        reverbBusActive && (reverbLoopTargetCount > 0 || reverbTargetsFilteredLoop);
 
     auto loopMatchesDelay = [&](const std::string& moduleId) -> bool {
         if (!delayTargetsLoop) {
@@ -704,7 +733,25 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
             right = wetR;
         };
 
+    soundtable::AudioRenderPlan::FrameScratch serialScratch;
+    soundtable::AudioRenderPlan::FrameScratch serialDryScratch;
+    soundtable::AudioRenderPlan::FrameScratch serialSourceSamples;
+    std::array<float, kMaxVoices> serialVoiceSamples;
+    const auto writeSerialFrame = [&](const int sample) {
+        const auto mixed = renderSerialFrame(*serial, serialScratch, serialDryScratch,
+                                            serialSourceSamples, serialVoiceSamples, sample);
+        for (int channel = 0; channel < numOutputChannels; ++channel) {
+            if (auto* buffer = outputChannelData[channel]) {
+                buffer[sample] = juce::jlimit(-0.9F, 0.9F,
+                    channel == 1 ? mixed.right : mixed.left);
+            }
+        }
+    };
     for (int sample = 0; sample < numSamples; ++sample) {
+        if (serial != nullptr) {
+            serialVoiceSamples.fill(0.0F);
+            std::fill_n(serialSourceSamples.begin(), serial->nodes.size(), soundtable::StereoSample{});
+        }
         for (; nextCrossing < crossingCount &&
                crossings[nextCrossing].offset <= sample; ++nextCrossing) {
             const auto step = crossings[nextCrossing].step;
@@ -763,7 +810,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
         sampleplayRight_[spIdx] = filteredSampleplayR;
 
         // Mix oscillator voices (if any).
-        if (voiceCount > 0) {
+        if (voiceCount > 0 || serial != nullptr) {
             for (int v = 0; v < voiceCount; ++v) {
                 const auto& sequenced =
                     sequencedVoices_[static_cast<std::size_t>(v)];
@@ -831,7 +878,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                 // Apply optional per-voice filter via JUCE's
                 // StateVariableTPTFilter for better stability.
                 float s = raw;
-                if (voiceFilterOn[v]) {
+                if (serial == nullptr && voiceFilterOn[v]) {
                     s = filters_[v].processSample(0, raw);
                 }
 
@@ -1147,6 +1194,10 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                 // mono mix.
                 const float voiceSamplePre =
                     static_cast<float>(levelForMix * envAmp) * raw;
+                if (serial != nullptr) {
+                    serialVoiceSamples[static_cast<std::size_t>(v)] = voiceSamplePre;
+                    continue;
+                }
                 const float voiceSamplePost =
                     static_cast<float>(levelForMix * envAmp) * s;
 
@@ -1190,9 +1241,9 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                     oscReverbR += reverbR;
                 }
 
-                // Always mix the post-filter signal into the dry bus so
-                // that delay/reverb operate as pure send effects.
-                oscMonoDry += voiceSamplePost;
+                if (voices_[v].mixToMaster.load(std::memory_order_relaxed)) {
+                    oscMonoDry += voiceSamplePost;
+                }
             }
 
             float oscMixedLeft = oscMonoDry;
@@ -1243,10 +1294,12 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                 }
             }
 
-            float leftOut = filteredSampleplayL + oscMixedLeft +
+            float leftOut = (sampleplayMixToMaster ? filteredSampleplayL : 0.0F) +
+                            oscMixedLeft +
                             sampleplayDelayWetL +
                             sampleplayReverbWetL;
-            float rightOut = filteredSampleplayR + oscMixedRight +
+            float rightOut = (sampleplayMixToMaster ? filteredSampleplayR : 0.0F) +
+                             oscMixedRight +
                              sampleplayDelayWetR +
                              sampleplayReverbWetR;
             float loopMixedL = 0.0F;
@@ -1286,7 +1339,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                         // Loop radial and connection waveforms go
                         // flat when a slot without audio is
                         // selected.
-                        if (wfIndex >= 0 &&
+                        if (serial == nullptr && wfIndex >= 0 &&
                             wfIndex < kMaxLoopWaveforms) {
                             const int loopVoiceId =
                                 kMaxVoices + wfIndex;
@@ -1555,10 +1608,15 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                         }
 
                         if (finalGain > 0.0F) {
-                            if (config.params.routeThroughFilter) {
+                            if (serial != nullptr) {
+                                const auto source = serial->indices.find(loopModuleId);
+                                if (source != serial->indices.end()) {
+                                    serialSourceSamples[source->second] += {monoWithGain, r * finalGain};
+                                }
+                            } else if (config.params.routeThroughFilter) {
                                 loopMixedL += monoWithGain;
                                 loopMixedR += r * finalGain;
-                            } else {
+                            } else if (config.params.mixToMaster) {
                                 leftOut += monoWithGain;
                                 rightOut += r * finalGain;
                             }
@@ -1586,6 +1644,11 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                 }
             }
 
+            if (serial != nullptr) {
+                writeSerialFrame(sample);
+                continue;
+            }
+
             // Optionally run the summed Loop output through the
             // Loop bus filter so that Loop → Filter connections in
             // the Scene can shape loop audio without affecting other
@@ -1606,8 +1669,18 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
             visualVoices_.writeSamples(kVisualVoiceIdLoopBus,
                                        &loopFilteredL, 1);
 
-            leftOut += loopFilteredL;
-            rightOut += loopFilteredR;
+            if (filteredLoopsMixToMaster) {
+                leftOut += loopFilteredL;
+                rightOut += loopFilteredR;
+            }
+            if (delayTargetsFilteredLoop) {
+                loopDelaySumL += loopFilteredL;
+                loopDelaySumR += loopFilteredR;
+            }
+            if (reverbTargetsFilteredLoop) {
+                loopReverbSumL += loopFilteredL;
+                loopReverbSumR += loopFilteredR;
+            }
 
             if (delayTargetsLoop &&
                 (loopDelaySumL != 0.0F || loopDelaySumR != 0.0F)) {
@@ -1737,9 +1810,11 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                 }
             }
 
-            float leftOut = sampleplayDryL + sampleplayDelayWetL +
+            float leftOut = (sampleplayMixToMaster ? sampleplayDryL : 0.0F) +
+                            sampleplayDelayWetL +
                             sampleplayReverbWetL;
-            float rightOut = sampleplayDryR + sampleplayDelayWetR +
+            float rightOut = (sampleplayMixToMaster ? sampleplayDryR : 0.0F) +
+                             sampleplayDelayWetR +
                              sampleplayReverbWetR;
             float loopMixedL = 0.0F;
             float loopMixedR = 0.0F;
@@ -2047,7 +2122,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                             if (config.params.routeThroughFilter) {
                                 loopMixedL += monoWithGain;
                                 loopMixedR += r * finalGain;
-                            } else {
+                            } else if (config.params.mixToMaster) {
                                 leftOut += monoWithGain;
                                 rightOut += r * finalGain;
                             }
@@ -2094,8 +2169,18 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
             visualVoices_.writeSamples(kVisualVoiceIdLoopBus,
                                        &loopFilteredL, 1);
 
-            leftOut += loopFilteredL;
-            rightOut += loopFilteredR;
+            if (filteredLoopsMixToMaster) {
+                leftOut += loopFilteredL;
+                rightOut += loopFilteredR;
+            }
+            if (delayTargetsFilteredLoop) {
+                loopDelaySumL += loopFilteredL;
+                loopDelaySumR += loopFilteredR;
+            }
+            if (reverbTargetsFilteredLoop) {
+                loopReverbSumL += loopFilteredL;
+                loopReverbSumR += loopFilteredR;
+            }
 
             if (delayTargetsLoop &&
                 (loopDelaySumL != 0.0F || loopDelaySumR != 0.0F)) {
@@ -2449,7 +2534,8 @@ void AudioEngine::setLoopModuleParams(const std::string& moduleId,
                                       const float decayMs,
                                       const float durationMs,
                                       const float releaseMs,
-                                      const bool routeThroughFilter)
+                                      const bool routeThroughFilter,
+                                      const bool mixToMaster)
 {
     auto& config = loopModules_[moduleId];
     int waveformIndex = config.params.visualWaveformIndex;
@@ -2465,7 +2551,7 @@ void AudioEngine::setLoopModuleParams(const std::string& moduleId,
     const LoopParams params{
         std::max(0, selectedIndex), juce::jlimit(0.0F, 1.0F, linearGain),
         attackMs, decayMs, durationMs, releaseMs, waveformIndex,
-        routeThroughFilter};
+        routeThroughFilter, mixToMaster};
     if (params != config.params) {
         config.params = params;
         if (!config.slots.empty()) {
@@ -2548,6 +2634,8 @@ void AudioEngine::setDelayFxParams(const int mode,
         busState.includeSampleplay.store(
             target.includeSampleplayBus ? 1 : 0,
             std::memory_order_relaxed);
+        busState.includeFilteredLoops.store(target.includeFilteredLoopBus,
+                                             std::memory_order_relaxed);
         busState.voiceMask.store(target.voiceMask,
                                  std::memory_order_relaxed);
 
@@ -2566,6 +2654,7 @@ void AudioEngine::setDelayFxParams(const int mode,
 
         const bool hasTargets = target.applyToGlobalMix ||
                                  target.includeSampleplayBus ||
+                                 target.includeFilteredLoopBus ||
                                  target.voiceMask != 0u ||
                                  clampedLoopCount > 0;
         const bool busActive = hasTargets || target.keepFxAlive;
@@ -2683,7 +2772,8 @@ void AudioEngine::setLevel(const float level)
 
 void AudioEngine::setVoice(const int index,
                            const double frequency,
-                           const float level)
+                           const float level,
+                           const bool mixToMaster)
 {
     if (index < 0 || index >= kMaxVoices) {
         return;
@@ -2691,6 +2781,7 @@ void AudioEngine::setVoice(const int index,
 
     voices_[index].frequency.store(frequency, std::memory_order_relaxed);
     voices_[index].level.store(level, std::memory_order_relaxed);
+    voices_[index].mixToMaster.store(mixToMaster, std::memory_order_relaxed);
 
     int current = numVoices_.load(std::memory_order_relaxed);
     if (index + 1 > current) {
@@ -2774,10 +2865,11 @@ void AudioEngine::triggerSampleplayNote(const int bank, const int program,
     sampleplaySynth_->noteOn(bank, program, midiKey, velocity01);
 }
 
-void AudioEngine::setSampleplayOutputGain(const float gain)
+void AudioEngine::setSampleplayOutputGain(const float gain, const bool mixToMaster)
 {
     const float clamped = juce::jlimit(0.0F, 1.0F, gain);
     sampleplayOutputGain_.store(clamped, std::memory_order_relaxed);
+    sampleplayMixToMaster_.store(mixToMaster, std::memory_order_relaxed);
 }
 
 void AudioEngine::setSampleplayFilter(const int mode,
@@ -2789,9 +2881,11 @@ void AudioEngine::setSampleplayFilter(const int mode,
 
 void AudioEngine::setLoopFilter(const int mode,
                                 const double cutoffHz,
-                                const float q)
+                                const float q,
+                                const bool mixToMaster)
 {
     setBusFilter(kBusFilterLoop, mode, cutoffHz, q);
+    filteredLoopsMixToMaster_.store(mixToMaster, std::memory_order_relaxed);
 }
 
 void AudioEngine::setBusFilter(const int busIndex, const int mode,
@@ -2880,10 +2974,12 @@ void AudioEngine::getLoopBusWaveformSnapshot(float* dst,
                               windowSeconds);
 }
 
-void AudioEngine::rebuildAudioGraphFromScene(const soundtable::Scene& scene)
+void AudioEngine::rebuildAudioGraphFromScene(
+    const soundtable::Scene& scene,
+    const std::unordered_set<std::string>& activeAudioModules)
 {
     if (audioGraph_ != nullptr) {
-        audioGraph_->RebuildFromScene(scene);
+        audioGraph_->RebuildFromScene(scene, &activeAudioModules);
     }
 }
 

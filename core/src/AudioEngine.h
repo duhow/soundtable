@@ -15,6 +15,7 @@
 #include <juce_dsp/juce_dsp.h>
 
 #include "AudioStateHandoff.h"
+#include "core/AudioRenderPlan.h"
 #include "core/SampleplaySequencePlan.h"
 #include "core/Voices.h"
 
@@ -45,6 +46,7 @@ public:
 
         bool applyToGlobalMix{false};
         bool includeSampleplayBus{false};
+        bool includeFilteredLoopBus{false};
         bool keepFxAlive{false};
         std::uint32_t voiceMask{0};
         int loopTargetCount{0};
@@ -110,7 +112,7 @@ public:
     void setLevel(float level);
 
     // Multi-voice control: index in [0, kMaxVoices).
-    void setVoice(int index, double frequency, float level);
+    void setVoice(int index, double frequency, float level, bool mixToMaster = true);
 
     // Selects the waveform shape for a given voice. The waveform
     // index is clamped to the supported range [0, 3].
@@ -174,7 +176,7 @@ public:
     // output. Values are clamped to [0,1]. A value of 0.0 silences
     // all Sampleplay audio immediately (used e.g. when the
     // Sampleplay module line to the master bus is muted).
-    void setSampleplayOutputGain(float gain);
+    void setSampleplayOutputGain(float gain, bool mixToMaster = true);
 
     // Configures an optional filter applied to the global
     // Sampleplay (SoundFont) path before it is mixed with the
@@ -225,7 +227,8 @@ public:
     // Scene snapshot. This keeps the engine aware of modules and
     // typed connections (audio/MIDI/control) even though the DSP
     // backend is still voice-based for now.
-    void rebuildAudioGraphFromScene(const soundtable::Scene& scene);
+    void rebuildAudioGraphFromScene(const soundtable::Scene& scene,
+                                    const std::unordered_set<std::string>& activeAudioModules);
 
     // Exposes the current logical audio graph so that higher layers
     // (e.g. MainComponent) can reason about audio edges without
@@ -234,6 +237,31 @@ public:
     {
         return *audioGraph_;
     }
+
+    struct SerialStage {
+        enum class Kind { kSource, kSampleplay, kFilter, kDelay, kReverb };
+        Kind kind{Kind::kSource};
+        int mode{};
+        float frequency{};
+        float resonance{};
+        float time{};
+        float feedback{};
+        float gain{1.0F};
+        std::string soundfont;
+
+        bool operator==(const SerialStage&) const = default;
+    };
+
+    using SerialStages = std::unordered_map<std::string, SerialStage>;
+    using SerialVoices = std::array<std::string, kMaxVoices>;
+
+    void publishSerialRouting(soundtable::AudioRenderPlan plan,
+                              SerialStages stages, SerialVoices voices);
+    [[nodiscard]] bool serialRoutingEnabled() const noexcept;
+    [[nodiscard]] bool serialConnectionOpen(const std::string& from,
+                                            const std::string& to) const noexcept;
+    [[nodiscard]] bool readSerialWaveform(const std::string& moduleId,
+                                          float* dst, int count) const;
 
     // Loop module integration --------------------------------------------
 
@@ -266,7 +294,7 @@ public:
                              float decayMs,
                              float durationMs,
                              float releaseMs,
-                             bool routeThroughFilter);
+                             bool routeThroughFilter, bool mixToMaster);
 
     // Control thread: publish staged loop changes together and reclaim
     // state previously retired by the callback.
@@ -292,7 +320,7 @@ public:
     // connections. This keeps the DSP backend simple while still
     // allowing filters to shape loop audio even though the Loop
     // engine does not occupy individual generator voices.
-    void setLoopFilter(int mode, double cutoffHz, float q);
+    void setLoopFilter(int mode, double cutoffHz, float q, bool mixToMaster);
 
     // Loop transport: global beat counter used to align the playback
     // phase of LoopModule samples when switching between slots. This
@@ -371,6 +399,31 @@ private:
         std::uint64_t applied{0};  // Device preparation and render thread only.
     };
 
+    struct SerialNodeState;
+    struct SerialRouting {
+        soundtable::AudioRenderPlan plan;
+        SerialStages stages;
+        SerialVoices voices;
+        std::unordered_map<std::string, std::size_t> indices;
+        std::array<int, kMaxVoices> voiceNodes{};
+        std::vector<std::shared_ptr<SerialNodeState>> nodes;
+        std::uint64_t deviceGeneration{};
+    };
+    soundtable::AudioStateHandoff<SerialRouting> renderSerialRouting_;
+    SerialRouting publishedSerialRouting_; // Control thread only.
+    std::atomic<double> serialSampleRate_{44100.0};
+    std::atomic<std::size_t> serialBlockSize_{};
+    std::atomic<std::uint64_t> serialDeviceGeneration_{};
+    [[nodiscard]] soundtable::StereoSample renderSerialFrame(
+        SerialRouting& state, soundtable::AudioRenderPlan::FrameScratch& scratch,
+        soundtable::AudioRenderPlan::FrameScratch& dryScratch,
+        soundtable::AudioRenderPlan::FrameScratch& sources,
+        const std::array<float, kMaxVoices>& voiceSamples, int sample) noexcept;
+    void prepareSerialBlock(SerialRouting& state, double bpm) noexcept;
+    void queueSerialNote(SerialRouting& state, const soundtable::SampleplaySequenceNote& note,
+                         int offset) noexcept;
+    void renderSerialSampleplay(SerialRouting& state, int numSamples) noexcept;
+
     juce::AudioDeviceManager deviceManager_;
 
     // Guards the one-time shutdown path so that both an explicit
@@ -429,6 +482,7 @@ private:
     struct Voice {
         std::atomic<double> frequency{0.0};
         std::atomic<float> level{0.0F};
+        std::atomic<bool> mixToMaster{true};
         // Waveform shape selector: 0 = sine, 1 = saw, 2 = square,
         // 3 = noise. The audio callback interprets these indices per
         // voice to generate different oscillator shapes.
@@ -495,6 +549,7 @@ private:
         std::atomic<float> wetGain{1.0F};
         std::atomic<int> applyGlobal{0};
         std::atomic<int> includeSampleplay{0};
+        std::atomic<bool> includeFilteredLoops{false};
         std::atomic<std::uint32_t> voiceMask{0};
         std::atomic<int> loopTargetCount{0};
         std::array<std::atomic<std::uint64_t>, DelayTargetConfig::kMaxLoopTargets>
@@ -507,6 +562,7 @@ private:
         std::atomic<float> wetGain{1.0F};
         std::atomic<int> applyGlobal{0};
         std::atomic<int> includeSampleplay{0};
+        std::atomic<bool> includeFilteredLoops{false};
         std::atomic<std::uint32_t> voiceMask{0};
         std::atomic<int> loopTargetCount{0};
         std::array<std::atomic<std::uint64_t>, DelayTargetConfig::kMaxLoopTargets>
@@ -535,6 +591,8 @@ private:
     // (for example, when the Sampleplay module line to the master is
     // muted) without affecting oscillator voices.
     std::atomic<float> sampleplayOutputGain_{1.0F};
+    std::atomic<bool> sampleplayMixToMaster_{true};
+    std::atomic<bool> filteredLoopsMixToMaster_{false};
 
     // Simple per-voice RNG state used for noise waveforms.
     std::uint32_t noiseState_[kMaxVoices]{};
@@ -631,6 +689,7 @@ private:
         float releaseMs{0.0F};
         int visualWaveformIndex{-1};
         bool routeThroughFilter{false};
+        bool mixToMaster{false};
 
         bool operator==(const LoopParams&) const = default;
     };

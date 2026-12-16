@@ -1,5 +1,6 @@
 #include "InteractionSystem.h"
 
+#include "AudioEngine.h"
 #include "MainComponent.h"
 #include "MainComponent_ModulePanelEnvelope.h"
 #include "MainComponentHelpers.h"
@@ -1134,8 +1135,6 @@ void InteractionSystem::handlePointerDown(const PointerEvent& event)
         const float maxDistanceSq = maxDistance * maxDistance;
 
         const auto& objectsLocal = owner_.scene_.objects();
-        const auto& modulesLocal = owner_.scene_.modules();
-
         auto isPointNearSegment = [](juce::Point<float> p, juce::Point<float> a,
                                      juce::Point<float> b,
                                      const float maxDistSq) {
@@ -1157,47 +1156,6 @@ void InteractionSystem::handlePointerDown(const PointerEvent& event)
         // First, allow muting via connections between instruments.
         const auto geometry = owner_.buildGeometryCache();
         const auto& moduleToObjectId = geometry.moduleToObjectId;
-
-        // Track which objects currently have an active outgoing connection
-        // so that the hit-test for the centre \u0016 object line follows the
-        // same visibility rules used in paint(): generators that are feeding
-        // another module through an active connection do not render a direct
-        // line to the master and therefore should not be clickable either.
-        std::unordered_set<std::int64_t> objectsWithOutgoingActiveConnection;
-        for (const auto& conn : owner_.scene_.connections()) {
-            // Ignore connections targeting the invisible Output/master
-            // module (id MASTER_OUTPUT_ID) so that auto-wired master
-            // links do not affect centre-line hit-testing.
-            if (conn.to_module_id == soundtable::MASTER_OUTPUT_ID) {
-                continue;
-            }
-
-            const auto fromIdIt = moduleToObjectId.find(conn.from_module_id);
-            const auto toIdIt = moduleToObjectId.find(conn.to_module_id);
-            if (fromIdIt == moduleToObjectId.end() ||
-                toIdIt == moduleToObjectId.end()) {
-                continue;
-            }
-
-            const auto fromObjIt = objectsLocal.find(fromIdIt->second);
-            const auto toObjIt = objectsLocal.find(toIdIt->second);
-            if (fromObjIt == objectsLocal.end() ||
-                toObjIt == objectsLocal.end()) {
-                continue;
-            }
-
-            const auto& fromObj = fromObjIt->second;
-            const auto& toObj = toObjIt->second;
-
-            if (!owner_.isInsideMusicArea(fromObj) || !owner_.isInsideMusicArea(toObj)) {
-                continue;
-            }
-
-            if (conn.is_hardlink ||
-                isConnectionGeometricallyActive(fromObj, toObj)) {
-                objectsWithOutgoingActiveConnection.insert(fromIdIt->second);
-            }
-        }
 
         for (const auto& conn : owner_.scene_.connections()) {
             const auto fromIdIt = moduleToObjectId.find(conn.from_module_id);
@@ -1280,42 +1238,8 @@ void InteractionSystem::handlePointerDown(const PointerEvent& event)
                 continue;
             }
 
-            const bool hasActiveOutgoingConnection =
-                objectsWithOutgoingActiveConnection.find(id) !=
-                objectsWithOutgoingActiveConnection.end();
-
-            const auto modForConnectionIt =
-                modulesLocal.find(object.logical_id());
-            const soundtable::AudioModule* moduleForConnection = nullptr;
-            if (modForConnectionIt != modulesLocal.end() &&
-                modForConnectionIt->second != nullptr) {
-                moduleForConnection = modForConnectionIt->second.get();
-            }
-
-            const bool isGenerator =
-                moduleForConnection != nullptr &&
-                moduleForConnection->type() ==
-                    soundtable::ModuleType::kGenerator;
-            const bool isGlobalController =
-                moduleForConnection != nullptr &&
-                moduleForConnection->is_global_controller();
-            const bool isAudioModule =
-                moduleForConnection != nullptr &&
-                (moduleForConnection->produces_audio() ||
-                 moduleForConnection->consumes_audio());
-
-            // Only modules that truly carry audio (produce or consume audio)
-            // draw a radial line to the master and therefore should be
-            // clickable here. Global controllers and MIDI/control-only
-            // modules are excluded.
-            if (isGlobalController || !isAudioModule) {
-                continue;
-            }
-
-            // Generators feeding another module through an active connection
-            // hide their direct visual line to the master; that line should
-            // not be clickable either.
-            if (isGenerator && hasActiveOutgoingConnection) {
+            if (!owner_.audioEngine_.audioGraph().routes_directly_to_master(
+                    object.logical_id())) {
                 continue;
             }
 
@@ -1341,13 +1265,13 @@ void InteractionSystem::handlePointerDown(const PointerEvent& event)
                 // connection is currently muted so that releasing a
                 // hold on an already-muted radial clears that mute.
                 bool isRadialMuted = false;
-                for (const auto& conn : owner_.scene_.connections()) {
+                for (const auto& conn : owner_.audioEngine_.audioGraph().audio_edges_view()) {
                     if (conn.from_module_id != object.logical_id() ||
                         conn.to_module_id != soundtable::MASTER_OUTPUT_ID) {
                         continue;
                     }
 
-                    const std::string key = makeConnectionKey(conn);
+                    const std::string key = makeConnectionKey(conn.as_connection());
                     if (owner_.mutedConnections_.find(key) !=
                         owner_.mutedConnections_.end()) {
                         isRadialMuted = true;
@@ -1566,8 +1490,6 @@ void InteractionSystem::handlePointerDrag(const PointerEvent& event)
             !owner_.activeConnectionHold_.has_value()) {
             const auto centre = bounds.getCentre();
             const auto& objects = owner_.scene_.objects();
-            const auto& modules = owner_.scene_.modules();
-
             // Use only the most recent segment with increased threshold
             // for better detection at varying speeds.
             const auto& prevPoint = owner_.touchTrail_[owner_.touchTrail_.size() - 2];
@@ -1585,65 +1507,8 @@ void InteractionSystem::handlePointerDrag(const PointerEvent& event)
                     continue;
                 }
 
-                const auto modIt = modules.find(object.logical_id());
-                const soundtable::AudioModule* moduleForLine = nullptr;
-                if (modIt != modules.end() && modIt->second != nullptr) {
-                    moduleForLine = modIt->second.get();
-                }
-
-                const bool isGlobalController =
-                    moduleForLine != nullptr &&
-                    moduleForLine->is_global_controller();
-                const bool isAudioModule =
-                    moduleForLine != nullptr &&
-                    (moduleForLine->produces_audio() ||
-                     moduleForLine->consumes_audio());
-
-                // Only modules that truly carry audio (produce or consume
-                // audio) have a radial line that can be clicked or cut.
-                if (isGlobalController || !isAudioModule) {
-                    continue;
-                }
-
-                // Skip generator-like modules that are feeding another
-                // module. Cualquier módulo no "settings" que tenga una
-                // conexión saliente activa oculta su radial directa al
-                // master y, por tanto, no debe poder cortarse.
-                const bool isGeneratorLike =
-                    moduleForLine != nullptr &&
-                    moduleForLine->type() !=
-                        soundtable::ModuleType::kSettings;
-                
-                bool hasActiveOutgoingConnection = false;
-                for (const auto& conn : owner_.scene_.connections()) {
-                    // Skip auto-wired connections from generators to the
-                    // invisible Output/master module so that only real
-                    // module-to-module chains influence centre-line cuts.
-                    if (conn.to_module_id == soundtable::MASTER_OUTPUT_ID) {
-                        continue;
-                    }
-
-                    if (conn.from_module_id == object.logical_id()) {
-                        const auto toIdIt = std::find_if(
-                            objects.begin(), objects.end(),
-                            [&conn](const auto& pair) {
-                                return pair.second.logical_id() ==
-                                       conn.to_module_id;
-                            });
-                        if (toIdIt != objects.end()) {
-                            const auto& toObj = toIdIt->second;
-                            if (owner_.isInsideMusicArea(toObj) &&
-                                (conn.is_hardlink ||
-                                 isConnectionGeometricallyActive(
-                                     object, toObj))) {
-                                hasActiveOutgoingConnection = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-
-                if (isGeneratorLike && hasActiveOutgoingConnection) {
+                if (!owner_.audioEngine_.audioGraph().routes_directly_to_master(
+                        object.logical_id())) {
                     continue;
                 }
 
@@ -2735,7 +2600,7 @@ void InteractionSystem::handlePointerUp(const PointerEvent& event)
                     const std::string moduleId = obj.logical_id();
 
                     bool justUnmutedMaster = false;
-                    for (const auto& conn : connections) {
+                    for (const auto& conn : owner_.audioEngine_.audioGraph().audio_edges_view()) {
                         if (conn.from_module_id != moduleId ||
                             conn.to_module_id !=
                                 soundtable::MASTER_OUTPUT_ID) {
@@ -2743,11 +2608,11 @@ void InteractionSystem::handlePointerUp(const PointerEvent& event)
                         }
 
                         const std::string key =
-                            makeConnectionKey(conn);
+                            makeConnectionKey(conn.as_connection());
                         const auto it = owner_.mutedConnections_.find(key);
                         if (it != owner_.mutedConnections_.end()) {
                             owner_.mutedConnections_.erase(it);
-                            justUnmutedMaster = true;
+                            justUnmutedMaster |= !conn.is_hardlink;
                         }
                     }
 
@@ -2806,18 +2671,18 @@ void InteractionSystem::handlePointerUp(const PointerEvent& event)
 
         // Find the implicit connection module -> Output (-1) and
         // toggle its mute state.
-        for (const auto& conn : connections) {
+        for (const auto& conn : owner_.audioEngine_.audioGraph().audio_edges_view()) {
             if (conn.from_module_id != moduleId ||
                 conn.to_module_id != soundtable::MASTER_OUTPUT_ID) {
                 continue;
             }
 
-            const std::string key = makeConnectionKey(conn);
+            const std::string key = makeConnectionKey(conn.as_connection());
             const auto it = owner_.mutedConnections_.find(key);
             if (it != owner_.mutedConnections_.end()) {
                 // Master route was muted; unmute it.
                 owner_.mutedConnections_.erase(it);
-                justUnmutedMaster = true;
+                justUnmutedMaster |= !conn.is_hardlink;
             } else {
                 // Master route was unmuted; mute it.
                 owner_.mutedConnections_.insert(key);
@@ -2943,7 +2808,7 @@ void InteractionSystem::handlePointerUp(const PointerEvent& event)
         // disconnected and the path reverts to module→master.
         if (matchedConn != nullptr && hasSingleActiveConnection) {
             for (const auto& conn : connections) {
-                if (conn.from_module_id != srcModuleId ||
+                if (conn.is_hardlink || conn.from_module_id != srcModuleId ||
                     conn.to_module_id != soundtable::MASTER_OUTPUT_ID) {
                     continue;
                 }

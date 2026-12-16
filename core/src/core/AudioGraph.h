@@ -2,6 +2,7 @@
 
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "core/Scene.h"
@@ -9,7 +10,7 @@
 namespace soundtable {
 
 // Logical audio graph derived from a Scene: nodes are AudioModules and
-// edges are Scene::Connection entries annotated with their signal kind.
+// edges are typed Scene connections plus effective terminal-to-master routes.
 //
 // Phase 2 of the "buffers per connection" plan: this graph does not
 // run DSP yet, but serves as a stable representation of audio routing
@@ -35,6 +36,11 @@ public:
         bool is_hardlink{false};
         bool muted{false};
         PortSignalKind signal_kind{PortSignalKind::kAudio};
+
+        [[nodiscard]] Connection as_connection() const {
+            return {from_module_id, from_port_name, to_module_id, to_port_name,
+                    is_hardlink, muted};
+        }
     };
 
     AudioGraph() = default;
@@ -44,6 +50,11 @@ public:
     // thread (for now this is only used for logic and visualisation,
     // not for real-time processing).
     void RebuildFromScene(const Scene& scene);
+
+    // When supplied, active audio endpoints project the playable surface
+    // without removing any of the Scene's stored connections.
+    void RebuildFromScene(const Scene& scene,
+                          const std::unordered_set<std::string>* activeAudioModules);
 
     [[nodiscard]] const std::unordered_map<std::string, Node>& nodes() const noexcept
     {
@@ -57,6 +68,8 @@ public:
 
     // Convenience: returns only edges that carry audio.
     [[nodiscard]] std::vector<Edge> audio_edges() const;
+
+    [[nodiscard]] bool routes_directly_to_master(const std::string& moduleId) const;
 
     // View remains valid until the next rebuild on the control thread.
     [[nodiscard]] const std::vector<Edge>& audio_edges_view() const noexcept

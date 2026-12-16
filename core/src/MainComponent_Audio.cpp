@@ -11,7 +11,6 @@
 
 using soundtable::ui::isConnectionGeometricallyActive;
 using soundtable::ui::makeConnectionKey;
-using soundtable::ui::makeModulePairKey;
 using soundtable::ui::makeObjectPairKey;
 using soundtable::ui::generateConnectionFromModules;
 
@@ -171,54 +170,11 @@ void MainComponent::toggleHardlinkBetweenObjects(
         return;
     }
 
-    // Look for an existing connection between these two modules using the
-    // standard audio port names.
-    const auto& connections = scene_.connections();
-    bool found = false;
-    bool isHardlink = false;
-    for (const auto& c : connections) {
-        if (c == connection) {
-            found = true;
-            isHardlink = c.is_hardlink;
-            break;
-        }
-    }
-
-    if (!found) {
-        // No existing connection: create a new hardlink.
-        (void)scene_.AddConnection(connection);
-        return;
-    }
-
-    const std::string pairKey = makeModulePairKey(connection);
-
-    if (isHardlink) {
-        // Existing hardlink: remove it. If this pair had a dynamic
-        // connection that was previously promoted to hardlink, restore
-        // that dynamic connection instead of leaving it disconnected.
-        (void)scene_.RemoveConnection(connection);
-        const auto promotedIt = promotedHardlinkPairs_.find(pairKey);
-        if (promotedIt != promotedHardlinkPairs_.end()) {
-            promotedHardlinkPairs_.erase(promotedIt);
-
-            connection.is_hardlink = false;
-            (void)scene_.AddConnection(connection);
-        }
-        return;
-    }
-
-    // Existing non-hardlink connection: promote it to hardlink and
-    // remember that this pair had a base dynamic connection so that we
-    // can restore it when toggling the hardlink off again.
-    promotedHardlinkPairs_.insert(pairKey);
-    (void)scene_.RemoveConnection(connection);
-    connection.is_hardlink = true;
-    (void)scene_.AddConnection(connection);
+    (void)scene_.ToggleHardlink(std::move(connection));
 }
 
 void MainComponent::prepareSampleplaySchedule(
     const std::vector<soundtable::AudioGraph::Edge>& graphEdges,
-    const std::vector<soundtable::AudioGraph::Edge>& audioEdges,
     const GeometryCache& geometry, const float globalVolumeGain)
 {
     const auto& objects = scene_.objects();
@@ -326,15 +282,8 @@ void MainComponent::prepareSampleplaySchedule(
     }
     const auto noteForModule = [&](const soundtable::SampleplayModule& sample)
         -> std::optional<soundtable::SampleplaySequenceNote> {
-        bool mutedToMaster = false;
-        for (const auto& edge : audioEdges) {
-            if (edge.from_module_id == sample.id() &&
-                edge.to_module_id == soundtable::MASTER_OUTPUT_ID) {
-                mutedToMaster = connectionMuted(edge);
-                if (!mutedToMaster) {
-                    break;
-                }
-            }
+        if (!sampleplayRoutedModules_.contains(sample.id())) {
+            return std::nullopt;
         }
         const auto* activeInst = sample.active_instrument();
         if (activeInst == nullptr) {
@@ -343,7 +292,7 @@ void MainComponent::prepareSampleplaySchedule(
         const float amp = sample.GetParameterOrDefault("amp", 1.0F);
         const float velocity =
             (sample.base_level() + sample.level_range() * amp) * globalVolumeGain;
-        if (mutedToMaster || amp <= 0.0F || velocity <= 0.0F) {
+        if (amp <= 0.0F || velocity <= 0.0F) {
             return std::nullopt;
         }
         const float midi = sample.GetParameterOrDefault("midifreq", 87.0F);
@@ -1295,13 +1244,7 @@ void MainComponent::reconcileSpatialRouting()
             const auto& entryA = inside[i];
             const auto* objA = entryA.obj;
 
-            // Ignore collisions involving the invisible Output/master
-            // module (id MASTER_OUTPUT_ID). Its logical route is always
-            // represented by the radial line from the object to the
-            // centre of the table and is managed via implicit
-            // module→MASTER_OUTPUT_ID connections plus per-connection
-            // mute state, not by creating/removing hardlinks through
-            // physical collisions.
+            // Handle the logical Master separately at the table centre.
             if (objA->logical_id() == soundtable::MASTER_OUTPUT_ID) {
                 continue;
             }
@@ -1341,48 +1284,32 @@ void MainComponent::reconcileSpatialRouting()
             }
         }
 
-        // Detect collisions between modules and the centre of the table
-        // to toggle hardlinks between those modules and the invisible
-        // Output/master module (id MASTER_OUTPUT_ID). From the user's
-        // perspective this corresponds to "bumping" a tangible against
-        // the central node to promote/demote its route to the master.
-        std::optional<std::int64_t> masterObjectId;
-        for (const auto& [objId, obj] : objects) {
-            if (obj.logical_id() == soundtable::MASTER_OUTPUT_ID) {
-                masterObjectId = objId;
-                break;
+        // The centre always represents Master, even when the scene
+        // has no tracked tangible there.
+        for (const auto& entry : inside) {
+            const auto& id = entry.obj->logical_id();
+            const auto* source = scene_.FindModule(id);
+            if (id == soundtable::MASTER_OUTPUT_ID || source == nullptr ||
+                !source->produces_audio() || source->is_global_controller()) {
+                continue;
             }
-        }
 
-        if (masterObjectId.has_value()) {
-            const float centreX = bounds.getCentreX();
-            const float centreY = bounds.getCentreY();
+            const float dx = entry.sx - bounds.getCentreX();
+            const float dy = entry.sy - bounds.getCentreY();
+            const float distSq = dx * dx + dy * dy;
+            if (distSq > maxDistSq) {
+                continue;
+            }
 
-            for (const auto& entry : inside) {
-                if (entry.obj == nullptr ||
-                    entry.obj->logical_id() == soundtable::MASTER_OUTPUT_ID) {
-                    continue;
+            const std::string key = "master-contact:" + std::to_string(entry.id);
+            currentPairs.insert(key);
+            if (activeHardlinkCollisions_.insert(key).second && canToggleContact(distSq)) {
+                if (scene_.FindModule(soundtable::MASTER_OUTPUT_ID) == nullptr) {
+                    (void)scene_.AddModule(std::make_unique<soundtable::OutputModule>(
+                        soundtable::MASTER_OUTPUT_ID));
                 }
-
-                const float dx = entry.sx - centreX;
-                const float dy = entry.sy - centreY;
-                const float distSq = dx * dx + dy * dy;
-                if (distSq > maxDistSq) {
-                    continue;
-                }
-
-                const std::string pairKey = makeObjectPairKey(
-                    entry.id, *masterObjectId);
-                currentPairs.insert(pairKey);
-
-                if (activeHardlinkCollisions_.find(pairKey) ==
-                    activeHardlinkCollisions_.end()) {
-                    if (canToggleContact(distSq)) {
-                        toggleHardlinkBetweenObjects(entry.id,
-                                                     *masterObjectId);
-                    }
-                    activeHardlinkCollisions_.insert(pairKey);
-                }
+                (void)scene_.ToggleHardlink(
+                    {id, "out", soundtable::MASTER_OUTPUT_ID, "in", true});
             }
         }
 
@@ -1398,55 +1325,8 @@ void MainComponent::reconcileSpatialRouting()
             }
         }
 
-        // Remove hardlink connections whose endpoints are outside the
-        // musical area.
-        const auto geometry = buildGeometryCache();
-        const auto& moduleToObjectId = geometry.moduleToObjectId;
-
-        std::vector<soundtable::Connection> hardlinksToRemove;
-        for (const auto& conn : scene_.connections()) {
-            if (!conn.is_hardlink) {
-                continue;
-            }
-
-            const auto fromObjIdIt =
-                moduleToObjectId.find(conn.from_module_id);
-            const auto toObjIdIt =
-                moduleToObjectId.find(conn.to_module_id);
-
-            const soundtable::ObjectInstance* fromObj = nullptr;
-            const soundtable::ObjectInstance* toObj = nullptr;
-            if (fromObjIdIt != moduleToObjectId.end()) {
-                const auto it = objects.find(fromObjIdIt->second);
-                if (it != objects.end()) {
-                    fromObj = &it->second;
-                }
-            }
-            if (toObjIdIt != moduleToObjectId.end()) {
-                const auto it = objects.find(toObjIdIt->second);
-                if (it != objects.end()) {
-                    toObj = &it->second;
-                }
-            }
-
-            if (fromObj == nullptr || toObj == nullptr ||
-                !isInsideMusicArea(*fromObj) ||
-                !isInsideMusicArea(*toObj)
-            ) {
-                hardlinksToRemove.push_back(conn);
-
-                // Clear any collision tracking for this pair.
-                if (fromObjIdIt != moduleToObjectId.end() &&
-                    toObjIdIt != moduleToObjectId.end()) {
-                    const auto pairKey = makeObjectPairKey(
-                        fromObjIdIt->second, toObjIdIt->second);
-                    activeHardlinkCollisions_.erase(pairKey);
-                }
-            }
-        }
-        for (const auto& connection : hardlinksToRemove) {
-            (void)scene_.RemoveConnection(connection);
-        }
+        // Routing gates inactive endpoints separately. Moving or
+        // docking an object must not erase the user's hardlink.
     }
 
     // ------------------------------------------------------------------
@@ -1757,10 +1637,35 @@ void MainComponent::timerCallback()
     updateRotationDrivenControllers(objects, modules, rotationDeltaDegrees);
     reconcileSpatialRouting();
 
-    // Pose and continuous controls do not change the typed graph.
+    // Rebuild for a topology edit or a change in playable endpoints,
+    // not for ordinary movement within the same part of the table.
     const auto revision = scene_.topology_revision();
-    if (audioGraphRevision_ != revision) {
-        audioEngine_.rebuildAudioGraphFromScene(scene_);
+    const auto geometryRevision = scene_.geometry_revision();
+    const bool topologyChanged = audioGraphRevision_ != revision;
+    bool activityChanged = false;
+    if (topologyChanged || audioGraphGeometryRevision_ != geometryRevision) {
+        std::size_t activeCount = 0;
+        for (const auto& entry : objects) {
+            const auto& object = entry.second;
+            if (isInsideMusicArea(object)) {
+                ++activeCount;
+                activityChanged |= !activeAudioGraphModules_.contains(object.logical_id());
+            }
+        }
+        activityChanged |= activeCount != activeAudioGraphModules_.size();
+        if (activityChanged) {
+            activeAudioGraphModules_.clear();
+            for (const auto& entry : objects) {
+                const auto& object = entry.second;
+                if (isInsideMusicArea(object)) {
+                    activeAudioGraphModules_.insert(object.logical_id());
+                }
+            }
+        }
+        audioGraphGeometryRevision_ = geometryRevision;
+    }
+    if (topologyChanged || activityChanged) {
+        audioEngine_.rebuildAudioGraphFromScene(scene_, activeAudioGraphModules_);
         audioGraphRevision_ = revision;
     }
 
@@ -1812,7 +1717,7 @@ void MainComponent::timerCallback()
     audioEngine_.setMirroredSequencerStep(sequencerAudioStepCounter_);
     audioEngine_.publishLoopChanges();
     audioEngine_.serviceSampleplay();
-    prepareSampleplaySchedule(graphEdges, audioEdges, geometry, globalVolumeGain);
+    prepareSampleplaySchedule(graphEdges, geometry, globalVolumeGain);
 
     // Update BPM pulse animation and Sequencer state using real dt
     // between timer ticks so visuals remain stable even if the timer

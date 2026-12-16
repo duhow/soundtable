@@ -255,7 +255,6 @@ MainComponent::MainComponent(AudioEngine& audioEngine,
         musicAreaRevision_.reset();
         spatialRoutingInputs_.reset();
         activeHardlinkCollisions_.clear();
-        promotedHardlinkPairs_.clear();
 
         const juce::String extension =
             patchFile.getFileExtension().toLowerCase();
