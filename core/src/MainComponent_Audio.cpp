@@ -229,11 +229,6 @@ void MainComponent::prepareSampleplaySchedule(
     for (auto& step : plan.steps) {
         step.clear();
     }
-    if (globalVolumeGain <= 0.0F) {
-        audioEngine_.publishSampleplaySequencePlan(plan);
-        return;
-    }
-
     const auto connectionMuted = [&](const soundtable::AudioGraph::Edge& edge) {
         const soundtable::Connection connection{
             edge.from_module_id, edge.from_port_name, edge.to_module_id,
@@ -249,6 +244,86 @@ void MainComponent::prepareSampleplaySchedule(
         const auto object = objects.find(trackingId->second);
         return object != objects.end() ? &object->second : nullptr;
     };
+
+    // Oscillator steps: mirror runSequencerStep, resolved per voice slot.
+    plan.oscillators.clear();
+    for (std::size_t v = 0; v < oscillatorVoiceRoutes_.size(); ++v) {
+        const auto& route = oscillatorVoiceRoutes_[v];
+        if (route.moduleId.empty()) {
+            continue;
+        }
+        soundtable::OscillatorVoiceSequence sequence{
+            static_cast<int>(v), std::hash<std::string>{}(route.moduleId) | 1U,
+            route.controlsGain, route.baseLevel, route.levelRange,
+            route.userGain, route.outputScale};
+        const auto trigger = moduleVoiceIndex_.find(route.moduleId);
+        const bool triggersVoice = trigger != moduleVoiceIndex_.end() &&
+            trigger->second == static_cast<int>(v);
+        bool sequenced = false;
+        for (const auto& [id, module] : modules) {
+            const auto* sequencer =
+                dynamic_cast<const soundtable::SequencerModule*>(module.get());
+            const auto* from = sequencer != nullptr ? objectForModule(id) : nullptr;
+            const auto presetIndex = sequencer != nullptr ? sequencer->current_preset() : -1;
+            if (from == nullptr || !isInsideMusicArea(*from) || presetIndex < 0 ||
+                presetIndex >= soundtable::SequencerModule::kNumPresets) {
+                continue;
+            }
+            const auto& preset = sequencer->preset(presetIndex);
+            for (const auto& edge : graphEdges) {
+                if (edge.from_module_id != id || edge.to_module_id != route.moduleId) {
+                    continue;
+                }
+                const auto found = modules.find(edge.to_module_id);
+                const auto* osc = found == modules.end() ? nullptr
+                    : dynamic_cast<const soundtable::OscillatorModule*>(found->second.get());
+                if (osc == nullptr) {
+                    continue;
+                }
+                const auto* to = objectForModule(edge.to_module_id);
+                const bool active = to != nullptr && isInsideMusicArea(*to) &&
+                    (edge.is_hardlink || isConnectionGeometricallyActive(*from, *to)) &&
+                    !connectionMuted(edge);
+                for (std::size_t step = 0; step < sequence.steps.size(); ++step) {
+                    const auto& event = preset.steps[step];
+                    auto& action = sequence.steps[step];
+                    if (!event.enabled) {
+                        // Disabled steps silence every connected oscillator.
+                        if (sequencerControlsVolume_) {
+                            action.gain = 0.0F;
+                            sequenced = true;
+                        }
+                        continue;
+                    }
+                    if (!active) {
+                        continue;
+                    }
+                    sequenced = true;
+                    if (sequencer->version() >= 2 && osc->frequency_range_hz() > 0.0) {
+                        const auto pitch = juce::jlimit(0, 127, event.pitch);
+                        const double targetHz =
+                            440.0 * std::pow(2.0, (pitch - 69.0) / 12.0);
+                        const auto norm = juce::jlimit(0.0F, 1.0F, static_cast<float>(
+                            (targetHz - osc->base_frequency_hz()) / osc->frequency_range_hz()));
+                        action.frequencyHz = osc->base_frequency_hz() +
+                            osc->frequency_range_hz() * static_cast<double>(norm);
+                    }
+                    if (sequencerControlsVolume_) {
+                        action.gain = juce::jlimit(0.0F, 1.0F, event.velocity01);
+                    }
+                    action.trigger = action.trigger || triggersVoice;
+                }
+            }
+        }
+        if (sequenced) {
+            plan.oscillators.push_back(sequence);
+        }
+    }
+
+    if (globalVolumeGain <= 0.0F) {
+        audioEngine_.publishSampleplaySequencePlan(plan);
+        return;
+    }
     const auto noteForModule = [&](const soundtable::SampleplayModule& sample)
         -> std::optional<soundtable::SampleplaySequenceNote> {
         bool mutedToMaster = false;
@@ -991,16 +1066,8 @@ void MainComponent::runSequencerStep(
                         gainFactor;
                 }
 
-                const auto voiceIt =
-                    moduleVoiceIndex_.find(oscModule->id());
-                if (voiceIt != moduleVoiceIndex_.end()) {
-                    const int voiceIndex = voiceIt->second;
-                    if (voiceIndex >= 0 &&
-                        voiceIndex < AudioEngine::kMaxVoices) {
-                        audioEngine_.triggerVoiceEnvelope(
-                            voiceIndex);
-                    }
-                }
+                // The audio callback retriggers the envelope on the
+                // step's frame; this path only mirrors parameters.
             }
         }
     }
@@ -1741,6 +1808,8 @@ void MainComponent::timerCallback()
 
     updateAudioRoutingAndVoices(objects, modules, audioEdges,
                                 moduleToObjectId, globalVolumeGain);
+    // Voices now carry every step the UI applied up to the last tick.
+    audioEngine_.setMirroredSequencerStep(sequencerAudioStepCounter_);
     audioEngine_.publishLoopChanges();
     audioEngine_.serviceSampleplay();
     prepareSampleplaySchedule(graphEdges, audioEdges, geometry, globalVolumeGain);

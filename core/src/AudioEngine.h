@@ -159,6 +159,10 @@ public:
     // Control thread: publish resolved musical events at block boundaries.
     void publishSampleplaySequencePlan(const soundtable::SampleplaySequencePlan& plan);
 
+    // Control thread: call after setVoice() once the UI has applied
+    // every sequencer step up to `step` to its voice parameters.
+    void setMirroredSequencerStep(std::int64_t step) noexcept;
+
     // Queues a single Sampleplay note using the given bank/program
     // preset, MIDI key (0-127) and normalised velocity in [0,1]. The
     // note is rendered by FluidSynth and mixed with the procedural
@@ -550,6 +554,16 @@ private:
     SampleplaySchedule publishedSampleplaySchedule_;  // Control thread.
     soundtable::AudioStateHandoff<SampleplaySchedule> sampleplaySchedule_;
     std::int64_t nextSampleplayGridStep_{1};  // Render thread.
+    // Oscillator step overrides applied on the audio clock. Each lasts
+    // until the UI reports it has mirrored that step into voices_.
+    struct SequencedVoiceState {
+        std::uint64_t binding{};
+        std::int64_t step{};
+        double frequencyHz{};
+        float gain{-1.0F};
+    };
+    std::array<SequencedVoiceState, kMaxVoices> sequencedVoices_{};  // Render thread.
+    std::atomic<std::int64_t> mirroredSequencerStep_{0};
     std::atomic<bool> sampleplayScheduleOverflow_{false};
 
     // Scratch buffers used to pull stereo audio from SampleplaySynth

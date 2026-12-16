@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -383,6 +384,18 @@ private:
     // module). This lets the paint code fetch a module-specific
     // waveform instead of relying on the global mix only.
     std::unordered_map<std::string, int> moduleVoiceIndex_;
+    // Level inputs of each oscillator voice from the last routing pass,
+    // so sequencer gain steps can be resolved on the audio thread.
+    struct OscillatorVoiceRoute {
+        std::string moduleId;
+        bool controlsGain{false};
+        float baseLevel{0.0F};
+        float levelRange{0.0F};
+        float userGain{0.0F};
+        float outputScale{0.0F};
+    };
+    static constexpr std::size_t kOscillatorVoiceSlots = 16;  // AudioEngine::kMaxVoices
+    std::array<OscillatorVoiceRoute, kOscillatorVoiceSlots> oscillatorVoiceRoutes_;
 
     // Ids of the Filter modules currently driving the global
     // Sampleplay and Loop buses, as resolved by the audio routing

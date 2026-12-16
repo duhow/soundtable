@@ -929,7 +929,11 @@ void MainComponent::updateAudioRoutingAndVoices(
     };
 
     VoiceParams voices[AudioEngine::kMaxVoices];
+    static_assert(kOscillatorVoiceSlots == AudioEngine::kMaxVoices);
     int voiceIndex = 0;
+    for (auto& route : oscillatorVoiceRoutes_) {
+        route.moduleId.clear();
+    }
 
     // Per-tick guard so we only emit one debug line for the first
     // active generator, keeping logs readable while still capturing
@@ -1218,6 +1222,14 @@ void MainComponent::updateAudioRoutingAndVoices(
                         ? 0.0F
                         : (calculatedLevel * globalVolumeGain);
                 voices[voiceIndex].level = outputLevel;
+                if (oscModule != nullptr) {
+                    oscillatorVoiceRoutes_[static_cast<std::size_t>(
+                        voiceIndex)] = {module->id(), sequencerControlsVolume_,
+                                        baseLevel, levelRange, userGainParam,
+                                        (chainMuted || isBeingHeld)
+                                            ? 0.0F
+                                            : globalVolumeGain};
+                }
                 voices[voiceIndex].waveform = waveformIndex;
 
 #if !defined(NDEBUG)

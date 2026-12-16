@@ -4,6 +4,7 @@
 #include <bit>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 #include "core/AudioGraph.h"
 #include "core/SampleplaySynth.h"
@@ -193,6 +194,7 @@ void AudioEngine::audioDeviceAboutToStart(juce::AudioIODevice* device)
     transportBeatsInternal_ = 0.0;
     transportBeatsAudio_.store(0.0, std::memory_order_relaxed);
     nextSampleplayGridStep_ = 1;
+    sequencedVoices_ = {};
     waveformDrainSamples_ = 0;
 }
 
@@ -311,11 +313,34 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
         return transport.frameForBeat(static_cast<double>(step) / kStepsPerBeat);
     };
     const auto endGridStep = transport.endBeat() * kStepsPerBeat;
+    struct GridCrossing {
+        int offset;
+        std::int64_t step;
+    };
+    std::array<GridCrossing, kMaxGridStepsPerBlock> crossings;
+    std::size_t crossingCount = 0;
     if (transport.beatDelta > 0.0 &&
         endGridStep < static_cast<double>(std::numeric_limits<std::int64_t>::max() / 2) &&
         gridOffset(nextSampleplayGridStep_) < numSamples) {
-        if (sampleplaySchedule != nullptr && fontGeneration != 0 &&
-            sampleplaySchedule->fontGeneration == fontGeneration) {
+        for (; crossingCount < crossings.size(); ++crossingCount) {
+            const int offset = gridOffset(nextSampleplayGridStep_);
+            if (offset >= numSamples) {
+                break;
+            }
+            crossings[crossingCount] = {offset, nextSampleplayGridStep_++};
+        }
+        const bool fontReady = sampleplaySchedule != nullptr && fontGeneration != 0 &&
+            sampleplaySchedule->fontGeneration == fontGeneration;
+        if (gridOffset(nextSampleplayGridStep_) < numSamples) {
+            // More crossings than the render budget: do not replay a
+            // missed event on the next block.
+            if (fontReady) {
+                sampleplayScheduleOverflow_.store(true, std::memory_order_relaxed);
+            }
+            const auto lastStep = static_cast<std::int64_t>(endGridStep);
+            nextSampleplayGridStep_ = lastStep + (gridOffset(lastStep) < numSamples);
+        }
+        if (fontReady) {
             const auto& plan = sampleplaySchedule->plan;
             using Plan = soundtable::SampleplaySequencePlan;
             const auto append = [&](const auto& notes, const int offset) {
@@ -329,12 +354,8 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                         note.velocity01, fontGeneration};
                 }
             };
-            for (int count = 0; count < kMaxGridStepsPerBlock; ++count) {
-                const int offset = gridOffset(nextSampleplayGridStep_);
-                if (offset >= numSamples) {
-                    break;
-                }
-                const auto step = nextSampleplayGridStep_++;
+            for (std::size_t i = 0; i < crossingCount; ++i) {
+                const auto [offset, step] = crossings[i];
                 const auto index = static_cast<std::size_t>(step) % Plan::kStepsPerBar;
                 if (step % kStepsPerBeat == 0) {
                     // The visual pulse clock offsets the bar by one beat:
@@ -343,17 +364,34 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                 }
                 append(plan.steps[index], offset);
             }
-            if (gridOffset(nextSampleplayGridStep_) < numSamples) {
-                sampleplayScheduleOverflow_.store(true, std::memory_order_relaxed);
-            }
-        }
-        if (gridOffset(nextSampleplayGridStep_) < numSamples) {
-            // No eligible plan, or more crossings than the render budget:
-            // do not replay a missed event on the next block.
-            const auto lastStep = static_cast<std::int64_t>(endGridStep);
-            nextSampleplayGridStep_ = lastStep + (gridOffset(lastStep) < numSamples);
         }
     }
+
+    // Bind oscillator sequences to voice slots. A slot bound to another
+    // module, or no longer sequenced, drops its audio-owned override.
+    std::array<const soundtable::OscillatorVoiceSequence*, kMaxVoices> voiceSequences{};
+    if (sampleplaySchedule != nullptr) {
+        for (const auto& sequence : sampleplaySchedule->plan.oscillators) {
+            if (sequence.voice >= 0 && sequence.voice < kMaxVoices) {
+                voiceSequences[static_cast<std::size_t>(sequence.voice)] = &sequence;
+            }
+        }
+    }
+    auto mirroredStep = mirroredSequencerStep_.load(std::memory_order_acquire);
+    if (mirroredStep >= nextSampleplayGridStep_) {
+        // Left over from before a transport restart: the UI cannot
+        // have mirrored a step the callback has not crossed yet.
+        mirroredStep = 0;
+    }
+    for (std::size_t v = 0; v < sequencedVoices_.size(); ++v) {
+        auto& state = sequencedVoices_[v];
+        const auto binding = voiceSequences[v] != nullptr ? voiceSequences[v]->binding : 0U;
+        if (state.binding != binding || state.step <= mirroredStep) {
+            state = {binding};
+        }
+    }
+    bool pendingRetrigger[kMaxVoices]{};
+    std::size_t nextCrossing = 0;
     const bool renderSampleplay = sampleplayHasWork || timedNoteCount != 0;
 
     const bool delayBusActive =
@@ -667,6 +705,28 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
         };
 
     for (int sample = 0; sample < numSamples; ++sample) {
+        for (; nextCrossing < crossingCount &&
+               crossings[nextCrossing].offset <= sample; ++nextCrossing) {
+            const auto step = crossings[nextCrossing].step;
+            const auto index = static_cast<std::size_t>(step) %
+                soundtable::kSequencerStepsPerBar;
+            for (std::size_t v = 0; v < voiceSequences.size(); ++v) {
+                if (voiceSequences[v] == nullptr) {
+                    continue;
+                }
+                const auto& action = voiceSequences[v]->steps[index];
+                auto& state = sequencedVoices_[v];
+                if (action.frequencyHz > 0.0) {
+                    state.frequencyHz = action.frequencyHz;
+                    state.step = step;
+                }
+                if (action.gain >= 0.0F && voiceSequences[v]->controlsGain) {
+                    state.gain = action.gain;
+                    state.step = step;
+                }
+                pendingRetrigger[v] = pendingRetrigger[v] || action.trigger;
+            }
+        }
         float oscMonoDry = 0.0F;
         float oscDelayL = 0.0F;
         float oscDelayR = 0.0F;
@@ -705,10 +765,14 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
         // Mix oscillator voices (if any).
         if (voiceCount > 0) {
             for (int v = 0; v < voiceCount; ++v) {
-                const double freq =
-                    voices_[v].frequency.load(std::memory_order_relaxed);
-                const float targetLevel =
-                    voices_[v].level.load(std::memory_order_relaxed);
+                const auto& sequenced =
+                    sequencedVoices_[static_cast<std::size_t>(v)];
+                const double freq = sequenced.frequencyHz > 0.0
+                    ? sequenced.frequencyHz
+                    : voices_[v].frequency.load(std::memory_order_relaxed);
+                const float targetLevel = sequenced.gain >= 0.0F
+                    ? voiceSequences[static_cast<std::size_t>(v)]->levelForGain(sequenced.gain)
+                    : voices_[v].level.load(std::memory_order_relaxed);
 
                 const int waveformIndex =
                     voices_[v].waveform.load(std::memory_order_relaxed);
@@ -787,9 +851,12 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                     // new envelope cycle regardless of level
                     // transitions so que cada step pueda generar un
                     // pulso independiente.
-                    const bool retrigger =
+                    const bool uiRetrigger =
                         voiceEnvRetrigger_[v].exchange(
                             false, std::memory_order_acq_rel);
+                    const bool retrigger =
+                        std::exchange(pendingRetrigger[v], false) ||
+                        uiRetrigger;
 
                     const bool noteOn = retrigger || (!wasOn && isOn);
                     // Note-off basado en nivel solo se usa en el modo
@@ -1060,8 +1127,8 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                 // fall back to the captured base level so that the
                 // decay remains audible instead of being abruptly
                 // cut.
-                const double targetLevelNow = static_cast<double>(
-                    voices_[v].level.load(std::memory_order_relaxed));
+                const double targetLevelNow =
+                    static_cast<double>(targetLevel);
                 const double baseLevel = voiceEnvBaseLevel_[v];
                 const auto currentPhase = voiceEnvPhase_[v];
                 const bool inReleaseTail =
@@ -2675,6 +2742,11 @@ void AudioEngine::serviceSampleplay()
         juce::Logger::writeToLog(
             "[soundtable-core] Sampleplay: timed note budget exceeded");
     }
+}
+
+void AudioEngine::setMirroredSequencerStep(const std::int64_t step) noexcept
+{
+    mirroredSequencerStep_.store(step, std::memory_order_release);
 }
 
 void AudioEngine::publishSampleplaySequencePlan(
