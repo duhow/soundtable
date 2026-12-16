@@ -1833,16 +1833,6 @@ void MainComponent::timerCallback()
     audioEngine_.publishLoopChanges();
     audioEngine_.serviceSampleplay();
 
-    // Inform the audio engine whether there is any module currently
-    // carrying audible audio so that it can avoid running the full
-    // synthesis/sampling path when the scene is completely idle (no
-    // modules in the musical area or all routes effectively silent).
-    // audioEngine_.setProcessingActive(!modulesWithActiveAudio_.empty());
-    // -----
-    // HACK: keep audio processing always active
-    // to avoid sync issues
-    audioEngine_.setProcessingActive(true);
-
     // Update BPM pulse animation and Sequencer state using real dt
     // between timer ticks so visuals remain stable even if the timer
     // frequency changes or the event loop hiccups.

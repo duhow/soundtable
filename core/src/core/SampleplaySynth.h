@@ -31,10 +31,12 @@ class SampleplaySynth {
   // Control thread: enqueue a note-off on the default channel.
   void noteOff(int midiKey);
 
-  // Renders numSamples of stereo audio into the provided left/right
-  // buffers. If no soundfont is loaded the buffers are filled with
-  // silence.
-  void render(float* left, float* right, int numSamples);
+  // Render thread: adopt any ready synth, even if the mixer is idle.
+  // A synth that has played a note stays active for voices and FX tails.
+  [[nodiscard]] bool prepareBlock() noexcept;
+
+  // Render thread: render a block for which prepareBlock returned true.
+  void renderPreparedBlock(float* left, float* right, int numSamples);
 
  private:
   struct Impl;

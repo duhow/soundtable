@@ -191,12 +191,11 @@ void AudioEngine::audioDeviceAboutToStart(juce::AudioIODevice* device)
     // visuals start from a known position when the device starts.
     transportBeatsInternal_ = 0.0;
     transportBeatsAudio_.store(0.0, std::memory_order_relaxed);
-    hasPendingOutput_.store(false, std::memory_order_relaxed);
+    waveformDrainSamples_ = 0;
 }
 
 void AudioEngine::audioDeviceStopped()
 {
-    hasPendingOutput_.store(false, std::memory_order_relaxed);
 }
 
 void AudioEngine::audioDeviceIOCallbackWithContext(
@@ -213,16 +212,20 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
         return;
     }
 
+    const auto clearOutput = [&]() noexcept {
+        for (int channel = 0; channel < numOutputChannels; ++channel) {
+            if (auto* buffer = outputChannelData[channel]) {
+                std::fill_n(buffer, numSamples, 0.0F);
+            }
+        }
+    };
+
     // Silence unprepared or unexpectedly oversized blocks rather than
     // allocating on the render thread.
     const auto blockSize = static_cast<std::size_t>(numSamples);
     if (sampleRate_ <= 0.0 || blockSize > sampleplayLeft_.size() ||
         blockSize > sampleplayRight_.size()) {
-        for (int channel = 0; channel < numOutputChannels; ++channel) {
-            if (auto* buffer = outputChannelData[channel]) {
-                std::fill(buffer, buffer + numSamples, 0.0F);
-            }
-        }
+        clearOutput();
         return;
     }
 
@@ -248,24 +251,24 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                                std::memory_order_relaxed);
 
     auto* loopSnapshot = renderLoops_.adoptLatest(transferLoopPlayback);
-
-    const bool hadPendingOutput =
-        hasPendingOutput_.load(std::memory_order_relaxed);
-    const bool shouldProcess =
-        processingRequested_.load(std::memory_order_relaxed) ||
-        hadPendingOutput;
-
-    if (!shouldProcess && !hadPendingOutput) {
-        for (int channel = 0; channel < numOutputChannels; ++channel) {
-            if (auto* buffer = outputChannelData[channel]) {
-                std::fill(buffer, buffer + numSamples, 0.0F);
+    bool loopHasWork = false;
+    if (loopSnapshot != nullptr) {
+        for (auto& entry : *loopSnapshot) {
+            auto& loop = entry.second;
+            const auto& config = loop.config;
+            const auto selected = static_cast<std::size_t>(config.params.selectedIndex);
+            if (selected < config.slots.size()) {
+                const auto& buffer = config.slots[selected].buffer;
+                if (buffer != nullptr && buffer->numFrames > 0 &&
+                    buffer->sourceSampleRate > 0.0) {
+                    // A muted loop still advances at the correct phase.
+                    loopHasWork = true;
+                    continue;
+                }
             }
+            loop.playback.lastSelectedIndexForPlayback = -1;
         }
-        return;
     }
-
-    const double twoPiOverFs =
-        juce::MathConstants<double>::twoPi / sampleRate_;
 
     const int voiceCount =
         std::min(numVoices_.load(std::memory_order_relaxed), kMaxVoices);
@@ -273,8 +276,16 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
     // Adopt the latest coherent controls once per block. The UI never
     // touches live filters and identical updates do not rebuild coefficients.
     bool voiceFilterOn[kMaxVoices]{};
+    bool voiceHasWork = false;
     for (int v = 0; v < voiceCount; ++v) {
-        voiceFilterOn[v] = voices_[v].filter.apply(sampleRate_, filters_[v]);
+        auto& voice = voices_[v];
+        voiceFilterOn[v] = voice.filter.apply(sampleRate_, filters_[v]);
+        voiceHasWork = voiceHasWork || voiceFilterOn[v] ||
+            voice.frequency.load(std::memory_order_relaxed) > 0.0 ||
+            voice.level.load(std::memory_order_relaxed) > 0.0F ||
+            voicePrevTargetLevel_[v] > 0.0 ||
+            voiceEnvPhase_[v] != EnvelopePhase::kIdle ||
+            voiceEnvRetrigger_[v].load(std::memory_order_acquire);
     }
     auto& spBus = busFilters_[kBusFilterSampleplay];
     auto& loopBus = busFilters_[kBusFilterLoop];
@@ -282,16 +293,43 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
         spBus.control.apply(sampleRate_, spBus.filterL, &spBus.filterR);
     const bool loopFilterOn =
         loopBus.control.apply(sampleRate_, loopBus.filterL, &loopBus.filterR);
+    const bool sampleplayHasWork = sampleplaySynth_->prepareBlock();
 
+    const bool delayBusActive =
+        delayBus_.active.load(std::memory_order_relaxed) != 0;
+    const bool reverbBusActive =
+        reverbBus_.active.load(std::memory_order_relaxed) != 0;
+    const bool fxHasTail =
+        delayTailSamplesRemaining_.load(std::memory_order_relaxed) > 0 ||
+        reverbTailSamplesRemaining_.load(std::memory_order_relaxed) > 0;
+    // Keep an enabled effect running even before a new source arrives:
+    // re-enabling a bus can expose history retained during bypass.
+    const bool hasRenderWork = voiceHasWork || loopHasWork || sampleplayHasWork ||
+        sampleplayFilterOn || loopFilterOn || delayBusActive ||
+        reverbBusActive || fxHasTail;
+
+    // Let existing waveform taps age to zero before bypassing the mixer.
+    // PCM silence alone says nothing about a loop clock or a delayed echo.
+    if (hasRenderWork) {
+        waveformDrainSamples_ = kWaveformHistorySize;
+    } else if (waveformDrainSamples_ > 0) {
+        waveformDrainSamples_ = std::max(0, waveformDrainSamples_ - numSamples);
+    } else {
+        clearOutput();
+        return;
+    }
+
+    const double twoPiOverFs =
+        juce::MathConstants<double>::twoPi / sampleRate_;
     // Pull active Sampleplay voices into the prepared scratch buffers.
     std::fill(sampleplayLeft_.begin(),
               sampleplayLeft_.begin() + numSamples, 0.0F);
     std::fill(sampleplayRight_.begin(),
               sampleplayRight_.begin() + numSamples, 0.0F);
 
-    if (sampleplaySynth_ != nullptr) {
-        sampleplaySynth_->render(sampleplayLeft_.data(),
-                                 sampleplayRight_.data(), numSamples);
+    if (sampleplayHasWork) {
+        sampleplaySynth_->renderPreparedBlock(sampleplayLeft_.data(),
+                                              sampleplayRight_.data(), numSamples);
     }
 
     // Apply global Sampleplay gain so the UI can implement an
@@ -299,7 +337,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
     // the Sampleplay module line to the master is muted).
     const float spGain =
         sampleplayOutputGain_.load(std::memory_order_relaxed);
-    if (spGain < 0.999F) {
+    if (sampleplayHasWork && spGain < 0.999F) {
         const float clamped = juce::jlimit(0.0F, 1.0F, spGain);
         for (int i = 0; i < numSamples; ++i) {
             sampleplayLeft_[static_cast<std::size_t>(i)] *= clamped;
@@ -316,14 +354,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
     // Current global BPM used for tempo-synchronised Loop playback.
     const double bpm = bpmForTransport;
 
-    bool blockHasNonZeroOutput = false;
-
     // Precompute Delay / Reverb FX buses for this block.
-    const bool delayBusActive =
-        delayBus_.active.load(std::memory_order_relaxed) != 0;
-    const bool reverbBusActive =
-        reverbBus_.active.load(std::memory_order_relaxed) != 0;
-
     const float delayNormRaw =
         delayBus_.delayNormalised.load(std::memory_order_relaxed);
     const float delayFeedbackRaw =
@@ -1531,11 +1562,6 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
             leftOut = juce::jlimit(-0.9F, 0.9F, leftOut);
             rightOut = juce::jlimit(-0.9F, 0.9F, rightOut);
 
-            if (!blockHasNonZeroOutput &&
-                (leftOut != 0.0F || rightOut != 0.0F)) {
-                blockHasNonZeroOutput = true;
-            }
-
             for (int channel = 0; channel < numOutputChannels; ++channel) {
                 if (auto* buffer = outputChannelData[channel]) {
                     if (channel == 0) {
@@ -2025,11 +2051,6 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
             leftOut = juce::jlimit(-0.9F, 0.9F, leftOut);
             rightOut = juce::jlimit(-0.9F, 0.9F, rightOut);
 
-            if (!blockHasNonZeroOutput &&
-                (leftOut != 0.0F || rightOut != 0.0F)) {
-                blockHasNonZeroOutput = true;
-            }
-
             for (int channel = 0; channel < numOutputChannels; ++channel) {
                 if (auto* buffer = outputChannelData[channel]) {
                     if (channel == 0) {
@@ -2048,12 +2069,6 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                                      std::memory_order_relaxed);
     reverbTailSamplesRemaining_.store(reverbTailSamples,
                                       std::memory_order_relaxed);
-
-    // Remember whether this callback block produced any audible
-    // output so that the next block can safely enter the fully idle
-    // path once both the scene and the engine are silent.
-    hasPendingOutput_.store(blockHasNonZeroOutput,
-                            std::memory_order_relaxed);
 }
 
 void AudioEngine::triggerVoiceEnvelope(const int index)
@@ -2502,11 +2517,6 @@ void AudioEngine::advanceLoopBeatCounter()
 unsigned int AudioEngine::loopBeatCounter() const noexcept
 {
     return loopGlobalBeatCounter_.load(std::memory_order_relaxed);
-}
-
-void AudioEngine::setProcessingActive(const bool active) noexcept
-{
-    processingRequested_.store(active, std::memory_order_relaxed);
 }
 
 int AudioEngine::getLoopSampleBeats(const std::string& moduleId,

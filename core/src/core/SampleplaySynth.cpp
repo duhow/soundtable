@@ -40,6 +40,7 @@ struct PreparedSynth {
   const double sampleRate;
   const std::uint64_t generation;
   int fontId{-1};
+  bool hasPlayedNote{false};  // Render thread only.
 };
 
 std::unique_ptr<PreparedSynth> prepareSynth(const std::string& path, double rate,
@@ -92,6 +93,7 @@ void applyNote(PreparedSynth& state, const Note& note)
   (void)fluid_synth_program_select(synth, kSampleplayChannel,
                                     state.fontId, note.bank, note.program);
   (void)fluid_synth_noteon(synth, kSampleplayChannel, note.key, note.velocity);
+  state.hasPlayedNote = true;
 }
 
 }  // namespace
@@ -161,6 +163,7 @@ struct SampleplaySynth::Impl {
   }
 
   AudioStateHandoff<PreparedSynth> synths;
+  PreparedSynth* renderState{nullptr};  // Borrowed for the current render block.
   std::atomic<double> deviceRate{44100.0};
   std::atomic<double> activeRate{0.0};
   std::atomic<std::uint64_t> activeGeneration{0};
@@ -258,13 +261,8 @@ void SampleplaySynth::noteOff(const int midiKey)
   impl_->pushNote({0, 0, std::clamp(midiKey, 0, 127), 0});
 }
 
-void SampleplaySynth::render(float* const left, float* const right,
-                            const int numSamples)
+bool SampleplaySynth::prepareBlock() noexcept
 {
-  if (left == nullptr || right == nullptr || numSamples <= 0) {
-    return;
-  }
-
   const auto rate = impl_->deviceRate.load(std::memory_order_relaxed);
   auto* state = impl_->synths.adoptLatest(
       [](PreparedSynth&, const PreparedSynth&) noexcept {},
@@ -275,16 +273,29 @@ void SampleplaySynth::render(float* const left, float* const right,
         return next.generation == active->generation &&
                next.sampleRate == rate && next.sampleRate != active->sampleRate;
       });
+  impl_->renderState = state;
   if (state == nullptr) {
-    std::fill_n(left, numSamples, 0.0F);
-    std::fill_n(right, numSamples, 0.0F);
-    return;
+    return false;
   }
 
   if (impl_->activeGeneration.load(std::memory_order_relaxed) != state->generation ||
       impl_->activeRate.load(std::memory_order_relaxed) != state->sampleRate) {
     impl_->activeRate.store(state->sampleRate, std::memory_order_relaxed);
     impl_->activeGeneration.store(state->generation, std::memory_order_release);
+  }
+
+  return state->hasPlayedNote || impl_->pendingRelease != 0 ||
+         impl_->releaseFence.load(std::memory_order_relaxed) != 0 ||
+         impl_->writeIndex.load(std::memory_order_acquire) !=
+             impl_->readIndex.load(std::memory_order_relaxed);
+}
+
+void SampleplaySynth::renderPreparedBlock(float* const left, float* const right,
+                                         const int numSamples)
+{
+  auto* state = impl_->renderState;
+  if (state == nullptr || left == nullptr || right == nullptr || numSamples <= 0) {
+    return;
   }
 
   // Keep the FIFO and captured presets across device-rate rebuilds. An
