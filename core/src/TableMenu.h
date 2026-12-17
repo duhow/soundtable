@@ -19,6 +19,7 @@ public:
 
     std::function<void()> onClose;
     std::function<void()> onSave;
+    std::function<void()> onOpenCameraTracker;
     std::function<void()> onRemoveObjects;
 
 private:
@@ -30,6 +31,7 @@ private:
         juce::Rectangle<int> artworkBounds;
         juce::TextLayout metadata;
         juce::Rectangle<float> metadataBounds;
+        juce::Rectangle<int> trackerSeparatorBounds;
     };
 
     void setPage(Page page);
@@ -52,6 +54,7 @@ private:
     juce::TextButton performances_{"List performances"};
     juce::TextButton recordings_{"Audio recordings"};
     juce::TextButton remove_{"Remove all objects"};
+    juce::TextButton cameraTracker_{"Open camera tracker"};
 };
 
 }  // namespace soundtable::ui

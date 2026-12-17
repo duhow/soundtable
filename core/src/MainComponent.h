@@ -34,7 +34,7 @@ class MainComponent : public juce::Component, public juce::Timer {
 public:
     explicit MainComponent(AudioEngine& audioEngine,
                            juce::String initialSessionPath = {});
-    ~MainComponent() override = default;
+    ~MainComponent() override;
 
     void paint(juce::Graphics& g) override;
     void resized() override;
@@ -494,11 +494,14 @@ private:
     void repaintWithRateLimit();
 
     void initialiseTableMenu();
+    void openCameraTracker();
+    void checkCameraTracker();
     void saveTable();
     void dockAllObjects();
     soundtable::ui::TableProject tableProject_;
     juce::TextButton tableMenuButton_{juce::String::fromUTF8("\xe2\x89\xa1")};
     soundtable::ui::TableMenu tableMenu_{tableProject_};
+    std::unique_ptr<juce::ChildProcess> cameraTracker_;
     std::unique_ptr<juce::FileChooser> saveTableChooser_;
     bool tuioMenuGesture_{false};
     juce::Point<int> tuioMenuPosition_;

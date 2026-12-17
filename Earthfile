@@ -229,6 +229,9 @@ appimage:
         --desktop-file /AppDir/usr/share/applications/Soundtable.desktop \
         --icon-file /AppDir/usr/share/icons/hicolor/256x256/apps/Soundtable.png
 
+    COPY resources/AppRun /tmp/soundtable-AppRun
+    RUN rm -f /AppDir/AppRun && install -m 755 /tmp/soundtable-AppRun /AppDir/AppRun
+
     # Poda de librerías: linuxdeploy copia la clausura ldd completa de ambos
     # binarios y el empaquetado de Ubuntu arrastra mucho de lo que ninguna app
     # usa de verdad:
@@ -337,9 +340,10 @@ appimage:
     # una ref lazy colgante revienta en runtime — sin display el proceso
     # muere antes de llegar y el test daría falsos negativos. Lo que importa
     # es que no haya errores de símbolos.
-    RUN LD_LIBRARY_PATH=/AppDir/usr/lib /AppDir/usr/bin/soundtable-tracker --version
+    RUN /AppDir/AppRun --tracker --version && \
+        /AppDir/AppRun --tracker --help | grep -q -- '--viewer'
     RUN set -eux; \
-        out="$(LD_LIBRARY_PATH=/AppDir/usr/lib xvfb-run -a timeout 15 /AppDir/usr/bin/Soundtable 2>&1 || true)"; \
+        out="$(xvfb-run -a timeout 15 /AppDir/AppRun 2>&1 || true)"; \
         printf '%s\n' "$out" | head -n 5; \
         if printf '%s\n' "$out" | grep -qE "symbol lookup error|relocation error"; then \
             printf '%s\n' "$out"; \

@@ -1637,6 +1637,7 @@ void MainComponent::reconcileSpatialRouting()
 
 void MainComponent::timerCallback()
 {
+    checkCameraTracker();
     refreshInsideMusicAreaFlags();
 
     const auto& objects = scene_.objects();

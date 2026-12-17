@@ -925,6 +925,15 @@ void MainComponent::resized()
     juce::Component::resized();
 }
 
+MainComponent::~MainComponent()
+{
+    stopTimer();
+    if (cameraTracker_ && cameraTracker_->isRunning()) {
+        cameraTracker_->kill();
+        cameraTracker_->waitForProcessToFinish(250);
+    }
+}
+
 void MainComponent::initialiseTableMenu()
 {
     tableMenuButton_.setTitle("Table menu");
@@ -943,10 +952,49 @@ void MainComponent::initialiseTableMenu()
         tableMenuButton_.grabKeyboardFocus();
     };
     tableMenu_.onSave = [this] { saveTable(); };
+#if JUCE_LINUX
+    tableMenu_.onOpenCameraTracker = [this] { openCameraTracker(); };
+#endif
     tableMenu_.onRemoveObjects = [this] {
         dockAllObjects();
         tableMenu_.onClose();
     };
+}
+
+void MainComponent::openCameraTracker()
+{
+    checkCameraTracker();
+    if (cameraTracker_) {
+        tableMenu_.setStatus("Camera tracker is already running.");
+        return;
+    }
+
+    const auto tracker = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
+                             .getSiblingFile("soundtable-tracker");
+    if (!tracker.existsAsFile()) {
+        tableMenu_.setStatus("Camera tracker was not found.");
+        return;
+    }
+
+    auto process = std::make_unique<juce::ChildProcess>();
+    // The tracker can run indefinitely, so do not pipe output we won't read.
+    if (!process->start(juce::StringArray{tracker.getFullPathName(), "--viewer"}, 0)) {
+        tableMenu_.setStatus("Could not start the camera tracker.");
+        return;
+    }
+    cameraTracker_ = std::move(process);
+    tableMenu_.setStatus("Camera tracker launched.");
+}
+
+void MainComponent::checkCameraTracker()
+{
+    if (!cameraTracker_ || cameraTracker_->isRunning()) {
+        return;
+    }
+    const auto exitCode = cameraTracker_->getExitCode();
+    cameraTracker_.reset();
+    tableMenu_.setStatus(exitCode == 0 ? "Camera tracker closed."
+                                      : "Camera tracker failed. Check the camera.");
 }
 
 void MainComponent::saveTable()

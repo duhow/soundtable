@@ -1,0 +1,10 @@
+#!/bin/sh
+
+appdir=${APPDIR:-$(dirname -- "$0")}
+
+if [ "${1-}" = "--tracker" ]; then
+    shift
+    exec "$appdir/usr/bin/soundtable-tracker" "$@"
+fi
+
+exec "$appdir/usr/bin/Soundtable" "$@"

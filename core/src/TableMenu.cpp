@@ -10,6 +10,7 @@ constexpr int kOverviewWidth = 280;
 constexpr int kDetailWidth = 560;
 constexpr int kRowGap = 6;
 const juce::Colour kMutedText(0xffb3bfd3);
+const juce::Colour kSeparatorColour(0xff303950);
 }
 
 TableMenu::TableMenu(const TableProject& project) : project_(project)
@@ -34,15 +35,15 @@ TableMenu::TableMenu(const TableProject& project) : project_(project)
     list_.setScrollbarsShown(true);
     list_.setFont(juce::FontOptions(16.0F));
     list_.setColour(juce::TextEditor::backgroundColourId, juce::Colour(0xff101521));
-    list_.setColour(juce::TextEditor::outlineColourId, juce::Colour(0xff303950));
+    list_.setColour(juce::TextEditor::outlineColourId, kSeparatorColour);
     list_.onEscapeKey = [this] { closeOrGoBack(); };
 
-    for (auto* button : {&back_, &preview_, &save_, &performances_, &recordings_, &remove_}) {
+    for (auto* button : {&back_, &preview_, &save_, &performances_, &recordings_, &remove_, &cameraTracker_}) {
         button->setColour(juce::TextButton::buttonColourId, juce::Colour(0xff2a3851));
         button->setColour(juce::TextButton::textColourOffId, juce::Colours::white);
     }
     addAndMakeVisible(back_);
-    for (auto* button : {&preview_, &save_, &performances_, &recordings_, &remove_}) {
+    for (auto* button : {&preview_, &save_, &performances_, &recordings_, &remove_, &cameraTracker_}) {
         overview_.addAndMakeVisible(*button);
     }
     back_.onClick = [this] { closeOrGoBack(); };
@@ -50,6 +51,7 @@ TableMenu::TableMenu(const TableProject& project) : project_(project)
     performances_.onClick = [this] { setPage(Page::performances); };
     recordings_.onClick = [this] { setPage(Page::recordings); };
     save_.onClick = [this] { if (onSave) onSave(); };
+    cameraTracker_.onClick = [this] { if (onOpenCameraTracker) onOpenCameraTracker(); };
     remove_.onClick = [this] { if (onRemoveObjects) onRemoveObjects(); };
 }
 
@@ -80,6 +82,7 @@ void TableMenu::setPage(Page page)
     preview_.setVisible(project_.artwork.isValid());
     save_.setEnabled(project_.canSave());
     recordings_.setVisible(!project_.recordings.isEmpty());
+    cameraTracker_.setVisible(static_cast<bool>(onOpenCameraTracker));
     list_.setVisible(page == Page::performances || page == Page::recordings);
 
     juce::String heading;
@@ -148,6 +151,7 @@ int TableMenu::layoutOverview(int width)
     int y = 0;
     overview_.artworkBounds = {};
     overview_.metadataBounds = {};
+    overview_.trackerSeparatorBounds = {};
 
     if (preview_.isVisible()) {
         const int size = juce::jmin(90, width);
@@ -186,6 +190,12 @@ int TableMenu::layoutOverview(int width)
             button->setBounds(0, y, width, 34);
             y += 34 + kRowGap;
         }
+    }
+    if (cameraTracker_.isVisible()) {
+        overview_.trackerSeparatorBounds = {0, y, width, 1};
+        y += 1 + kRowGap;
+        cameraTracker_.setBounds(0, y, width, 34);
+        y += 34 + kRowGap;
     }
     return y - kRowGap;
 }
@@ -249,6 +259,10 @@ void TableMenu::Overview::paint(juce::Graphics& graphics)
     }
     if (!metadataBounds.isEmpty()) {
         metadata.draw(graphics, metadataBounds);
+    }
+    if (!trackerSeparatorBounds.isEmpty()) {
+        graphics.setColour(kSeparatorColour);
+        graphics.fillRect(trackerSeparatorBounds);
     }
 }
 
