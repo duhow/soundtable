@@ -38,13 +38,6 @@ if(UNIX AND NOT APPLE)
         pkg_check_modules(${dep}_PKG REQUIRED ${dep})
     endforeach()
 
-    # WebKit2GTK for juce_gui_extra (web browser component)
-    pkg_check_modules(WEBKIT2GTK_41 QUIET webkit2gtk-4.1)
-    if(NOT WEBKIT2GTK_41_FOUND)
-        # Fallback for older distros as per JUCE docs
-        pkg_check_modules(WEBKIT2GTK_40 REQUIRED webkit2gtk-4.0)
-    endif()
-
     # FluidSynth for SoundFont2 support in Sampleplay modules.
     pkg_check_modules(FLUIDSYNTH REQUIRED fluidsynth)
 
@@ -98,10 +91,16 @@ set(PROJECT_NAME soundtable-core)
 juce_add_gui_app(${PROJECT_NAME}
     COMPANY_NAME "soundtable"
     PRODUCT_NAME "Soundtable"
-    NEEDS_WEB_BROWSER TRUE
     ICON_BIG "${CMAKE_SOURCE_DIR}/resources/reactable-logo.png"
     ICON_SMALL "${CMAKE_SOURCE_DIR}/resources/reactable-logo.png"
 )
+
+# The app never uses juce::WebBrowserComponent. JUCE defaults
+# JUCE_WEB_BROWSER to 1 in juce_gui_extra.h, which pulls gtk/webkit2gtk
+# headers into the module compilation; disabling it keeps webkit2gtk and
+# gtk3 out of the build (and NEEDS_WEB_BROWSER is not set either, since
+# JUCE's browser dependency target links NOLINK anyway).
+target_compile_definitions(${PROJECT_NAME} PRIVATE JUCE_WEB_BROWSER=0)
 
 juce_generate_juce_header(${PROJECT_NAME})
 
