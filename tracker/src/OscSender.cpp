@@ -128,17 +128,6 @@ bool OscSender::sendTuio2DobjFseq(const std::int32_t frameSeq)
     return send(message);
 }
 
-bool OscSender::sendHelloTuio11(const std::string& trackerId,
-                                const std::string& trackerVersion)
-{
-    if (!isOk()) {
-        return false;
-    }
-
-    const auto message = buildHelloTuio11(trackerId, trackerVersion);
-    return send(message);
-}
-
 OscSender::Message OscSender::buildSoundtableObject(
     const std::int32_t trackingId,
     const std::string& logicalId,
@@ -255,24 +244,23 @@ OscSender::Message OscSender::buildTuio2DobjFseq(
 
 OscSender::Message OscSender::buildHelloTuio11(
     const std::string& trackerId,
-    const std::string& trackerVersion)
+    const std::string& trackerVersion,
+    const std::string& launchToken)
 {
-    // Address: /tuio/hello
-    // Type tags: ",sss" (string trackerId, string tuioVersion,
-    //                       string trackerVersion)
+    // A menu-launched tracker includes its launch token as a fourth string.
     constexpr const char* kAddress = "/tuio/hello";
-    constexpr const char* kTypeTags = ",sss";
     constexpr const char* kTuioVersion = "1.1";
 
     std::string buffer;
     buffer.reserve(128);
 
     appendPaddedString(kAddress, buffer);
-    appendPaddedString(kTypeTags, buffer);
+    appendPaddedString(launchToken.empty() ? ",sss" : ",ssss", buffer);
 
     appendPaddedString(trackerId, buffer);
     appendPaddedString(kTuioVersion, buffer);
     appendPaddedString(trackerVersion, buffer);
+    if (!launchToken.empty()) appendPaddedString(launchToken, buffer);
 
     return buffer;
 }

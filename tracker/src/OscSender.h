@@ -44,7 +44,8 @@ public:
     [[nodiscard]] Message buildTuio2DobjFseq(std::int32_t frameSeq);
 
     [[nodiscard]] Message buildHelloTuio11(const std::string& trackerId,
-                                           const std::string& trackerVersion);
+                                           const std::string& trackerVersion,
+                                           const std::string& launchToken);
 
     // Send a single OSC message buffer as-is.
     bool send(const Message& message);
@@ -88,13 +89,6 @@ public:
     // Sends a TUIO 1.1 2Dobj "fseq" message with the given frame
     // sequence number.
     bool sendTuio2DobjFseq(std::int32_t frameSeq);
-
-    // Sends a /tuio/hello negotiation message advertising TUIO 1.1
-    // support from soundtable-tracker. This is a small, custom message
-    // understood by soundtable-core and is not part of the standard
-    // Reactable protocol.
-    bool sendHelloTuio11(const std::string& trackerId,
-                         const std::string& trackerVersion);
 
 private:
     static void appendPaddedString(const std::string& value,

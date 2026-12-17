@@ -38,12 +38,15 @@ TableMenu::TableMenu(const TableProject& project) : project_(project)
     list_.setColour(juce::TextEditor::outlineColourId, kSeparatorColour);
     list_.onEscapeKey = [this] { closeOrGoBack(); };
 
-    for (auto* button : {&back_, &preview_, &save_, &performances_, &recordings_, &remove_, &cameraTracker_}) {
+    for (auto* button : {&back_, &preview_, &save_, &performances_, &recordings_, &remove_,
+                         &cameraSettings_, &cameraTracker_}) {
         button->setColour(juce::TextButton::buttonColourId, juce::Colour(0xff2a3851));
         button->setColour(juce::TextButton::textColourOffId, juce::Colours::white);
     }
     addAndMakeVisible(back_);
-    for (auto* button : {&preview_, &save_, &performances_, &recordings_, &remove_, &cameraTracker_}) {
+    addChildComponent(cameraPreferences_);
+    for (auto* button : {&preview_, &save_, &performances_, &recordings_, &remove_,
+                         &cameraSettings_, &cameraTracker_}) {
         overview_.addAndMakeVisible(*button);
     }
     back_.onClick = [this] { closeOrGoBack(); };
@@ -51,7 +54,8 @@ TableMenu::TableMenu(const TableProject& project) : project_(project)
     performances_.onClick = [this] { setPage(Page::performances); };
     recordings_.onClick = [this] { setPage(Page::recordings); };
     save_.onClick = [this] { if (onSave) onSave(); };
-    cameraTracker_.onClick = [this] { if (onOpenCameraTracker) onOpenCameraTracker(); };
+    cameraSettings_.onClick = [this] { setPage(Page::cameraPreferences); };
+    cameraTracker_.onClick = [this] { if (onCameraTracker) onCameraTracker(); };
     remove_.onClick = [this] { if (onRemoveObjects) onRemoveObjects(); };
 }
 
@@ -70,6 +74,12 @@ void TableMenu::setStatus(const juce::String& text)
     resized();
 }
 
+void TableMenu::setCameraTrackerAction(const juce::String& text, bool enabled)
+{
+    cameraTracker_.setButtonText(text);
+    cameraTracker_.setEnabled(enabled);
+}
+
 void TableMenu::setPage(Page page)
 {
     page_ = page;
@@ -82,7 +92,9 @@ void TableMenu::setPage(Page page)
     preview_.setVisible(project_.artwork.isValid());
     save_.setEnabled(project_.canSave());
     recordings_.setVisible(!project_.recordings.isEmpty());
-    cameraTracker_.setVisible(static_cast<bool>(onOpenCameraTracker));
+    cameraTracker_.setVisible(static_cast<bool>(onCameraTracker));
+    cameraSettings_.setVisible(cameraTracker_.isVisible());
+    cameraPreferences_.setVisible(page == Page::cameraPreferences);
     list_.setVisible(page == Page::performances || page == Page::recordings);
 
     juce::String heading;
@@ -103,6 +115,10 @@ void TableMenu::setPage(Page page)
     case Page::recordings:
         heading = "Audio recordings";
         body = project_.recordings.joinIntoString("\n\n");
+        break;
+    case Page::cameraPreferences:
+        heading = "Camera preferences";
+        cameraPreferences_.reload();
         break;
     }
     heading_.setText(heading, juce::dontSendNotification);
@@ -194,6 +210,8 @@ int TableMenu::layoutOverview(int width)
     if (cameraTracker_.isVisible()) {
         overview_.trackerSeparatorBounds = {0, y, width, 1};
         y += 1 + kRowGap;
+        cameraSettings_.setBounds(0, y, width, 34);
+        y += 34 + kRowGap;
         cameraTracker_.setBounds(0, y, width, 34);
         y += 34 + kRowGap;
     }
@@ -239,7 +257,7 @@ void TableMenu::resized()
         return;
     }
 
-    panel_.setHeight(juce::jmin(460, available.getHeight()));
+    panel_.setHeight(juce::jmin(page_ == Page::cameraPreferences ? 320 : 460, available.getHeight()));
     auto content = panel_.reduced(kPanelPadding);
     auto header = content.removeFromTop(38);
     back_.setBounds(header.removeFromRight(76).reduced(0, 3));
@@ -247,6 +265,8 @@ void TableMenu::resized()
     content.removeFromTop(8);
     if (page_ == Page::preview) {
         artworkBounds_ = content;
+    } else if (page_ == Page::cameraPreferences) {
+        cameraPreferences_.setBounds(content);
     } else {
         list_.setBounds(content);
     }

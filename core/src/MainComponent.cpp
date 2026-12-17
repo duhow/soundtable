@@ -953,7 +953,15 @@ void MainComponent::initialiseTableMenu()
     };
     tableMenu_.onSave = [this] { saveTable(); };
 #if JUCE_LINUX
-    tableMenu_.onOpenCameraTracker = [this] { openCameraTracker(); };
+    tableMenu_.onCameraTracker = [this] { toggleCameraTracker(); };
+    trackingOscReceiver_.setTrackerReadyCallback([this](const juce::String& launchToken) {
+        if (cameraTracker_ && !cameraTrackerStopping_ && pendingCameraTrackerToken_.isNotEmpty() &&
+            launchToken == pendingCameraTrackerToken_) {
+            pendingCameraTrackerToken_.clear();
+            tableMenu_.setCameraTrackerAction("Close camera tracker");
+            tableMenu_.setStatus("Camera tracker connected via TUIO.");
+        }
+    });
 #endif
     tableMenu_.onRemoveObjects = [this] {
         dockAllObjects();
@@ -961,14 +969,27 @@ void MainComponent::initialiseTableMenu()
     };
 }
 
-void MainComponent::openCameraTracker()
+void MainComponent::toggleCameraTracker()
 {
-    checkCameraTracker();
     if (cameraTracker_) {
-        tableMenu_.setStatus("Camera tracker is already running.");
+        checkCameraTracker();
+        if (!cameraTracker_) return;
+        if (cameraTrackerStopping_) return;
+        if (cameraTracker_->kill()) {
+            cameraTrackerStopping_ = true;
+            tableMenu_.setCameraTrackerAction("Closing camera tracker...", false);
+        } else {
+            checkCameraTracker();
+            if (cameraTracker_) tableMenu_.setStatus("Could not close the camera tracker.");
+        }
         return;
     }
+    startCameraTracker();
+}
 
+void MainComponent::startCameraTracker()
+{
+    if (cameraTracker_) return;
     const auto tracker = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
                              .getSiblingFile("soundtable-tracker");
     if (!tracker.existsAsFile()) {
@@ -976,14 +997,27 @@ void MainComponent::openCameraTracker()
         return;
     }
 
+    juce::String error;
+    auto options = soundtable::ui::CameraPreferences::trackerArguments(error);
+    if (!options) {
+        tableMenu_.setStatus(error);
+        return;
+    }
+
+    juce::StringArray args{tracker.getFullPathName()};
+    args.addArray(*options);
+    const auto launchToken = juce::Uuid{}.toString();
+    args.addArray({"--launch-token", launchToken});
     auto process = std::make_unique<juce::ChildProcess>();
     // The tracker can run indefinitely, so do not pipe output we won't read.
-    if (!process->start(juce::StringArray{tracker.getFullPathName(), "--viewer"}, 0)) {
+    if (!process->start(args, 0)) {
         tableMenu_.setStatus("Could not start the camera tracker.");
         return;
     }
     cameraTracker_ = std::move(process);
-    tableMenu_.setStatus("Camera tracker launched.");
+    pendingCameraTrackerToken_ = launchToken;
+    tableMenu_.setCameraTrackerAction("Cancel tracker startup");
+    tableMenu_.setStatus("Waiting for camera tracker...");
 }
 
 void MainComponent::checkCameraTracker()
@@ -992,9 +1026,13 @@ void MainComponent::checkCameraTracker()
         return;
     }
     const auto exitCode = cameraTracker_->getExitCode();
+    const bool closed = cameraTrackerStopping_ || (exitCode == 0 && pendingCameraTrackerToken_.isEmpty());
     cameraTracker_.reset();
-    tableMenu_.setStatus(exitCode == 0 ? "Camera tracker closed."
-                                      : "Camera tracker failed. Check the camera.");
+    pendingCameraTrackerToken_.clear();
+    cameraTrackerStopping_ = false;
+    tableMenu_.setCameraTrackerAction("Open camera tracker");
+    tableMenu_.setStatus(closed ? "Camera tracker closed."
+                                : "Camera tracker failed. Check the camera.");
 }
 
 void MainComponent::saveTable()

@@ -494,7 +494,8 @@ private:
     void repaintWithRateLimit();
 
     void initialiseTableMenu();
-    void openCameraTracker();
+    void toggleCameraTracker();
+    void startCameraTracker();
     void checkCameraTracker();
     void saveTable();
     void dockAllObjects();
@@ -502,6 +503,8 @@ private:
     juce::TextButton tableMenuButton_{juce::String::fromUTF8("\xe2\x89\xa1")};
     soundtable::ui::TableMenu tableMenu_{tableProject_};
     std::unique_ptr<juce::ChildProcess> cameraTracker_;
+    juce::String pendingCameraTrackerToken_;
+    bool cameraTrackerStopping_{false};
     std::unique_ptr<juce::FileChooser> saveTableChooser_;
     bool tuioMenuGesture_{false};
     juce::Point<int> tuioMenuPosition_;

@@ -52,6 +52,7 @@ public:
     // indicators without coupling visual code into the receiver.
     void setActivityCallback(
         std::function<void(ActivityKind kind)> onActivity);
+    void setTrackerReadyCallback(std::function<void(const juce::String& launchToken)> onReady);
 
     void setObjectRemovedCallback(std::function<void(const std::string&)> callback);
 
@@ -87,5 +88,6 @@ private:
     std::function<void(std::int32_t)> tuioCursorUpCallback_;
 
     std::function<void(ActivityKind)> activityCallback_;
+    std::function<void(const juce::String&)> trackerReadyCallback_;
     std::function<void(const std::string&)> objectRemovedCallback_;
 };

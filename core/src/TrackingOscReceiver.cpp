@@ -85,6 +85,11 @@ void TrackingOscReceiver::setActivityCallback(
     activityCallback_ = std::move(onActivity);
 }
 
+void TrackingOscReceiver::setTrackerReadyCallback(std::function<void(const juce::String&)> onReady)
+{
+    trackerReadyCallback_ = std::move(onReady);
+}
+
 void TrackingOscReceiver::notifyActivity(const ActivityKind kind)
 {
     if (activityCallback_) {
@@ -208,7 +213,7 @@ void TrackingOscReceiver::dockTrackedObject(const std::int64_t trackingId)
 void TrackingOscReceiver::handleTuioHelloMessage(
     const juce::OSCMessage& message)
 {
-    // Expected: string trackerId, string tuioVersion, string trackerVersion.
+    // Expected: tracker ID, TUIO version, tracker version, optional launch token.
     if (message.size() < 2 || !message[0].isString() ||
         !message[1].isString()) {
         writeLog(message, "unexpected argument types");
@@ -226,6 +231,11 @@ void TrackingOscReceiver::handleTuioHelloMessage(
         "[soundtable-core] TUIO hello from " + trackerId +
         " (client " + clientVersion + ", TUIO " + tuioVersion +
         ", via localhost:" + juce::String(kDefaultPort) + ")");
+
+    if (trackerReadyCallback_ && trackerId == "soundtable-tracker" && tuioVersion == "1.1" &&
+        message.size() >= 4 && message[3].isString()) {
+        trackerReadyCallback_(message[3].getString());
+    }
 }
 
 void TrackingOscReceiver::handleTuio2DobjMessage(

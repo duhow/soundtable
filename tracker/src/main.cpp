@@ -192,6 +192,9 @@ int main(int argc, char** argv)
 	program.add_argument("--osc")
 	    .help("Force legacy OSC output instead of TUIO 1.1.")
 	    .flag();
+	program.add_argument("--launch-token")
+	    .help("Identify this launch in the first TUIO frame.")
+	    .default_value(std::string{});
 	program.add_argument("--only-filter")
 	    .help("Always run a single threshold filter (no adaptive multi-filter training).")
 	    .flag();
@@ -323,13 +326,16 @@ int main(int argc, char** argv)
 			outputMode = soundtable::tracker::TuioOutputMode::LegacyOsc;
 		} else {
 			outputMode = soundtable::tracker::TuioOutputMode::Tuio11;
-			// Fire a best-effort TUIO hello so the core can log
-			// tracker identity and version. We no longer wait for an ACK.
-			if (!oscSender.sendHelloTuio11("soundtable-tracker", SOUNDTABLE_VERSION_STRING)) {
-				std::cerr << "[soundtable-tracker] Failed to send /tuio/hello announcement" << std::endl;
-			}
 		}
 	}
+	bool announceTuio = true;
+	const auto hello = oscSender.buildHelloTuio11("soundtable-tracker", SOUNDTABLE_VERSION_STRING,
+	                                             program.get<std::string>("--launch-token"));
+	const auto sendTuioFrame = [&](std::vector<OscSender::Message>& messages) {
+		// Bundle the announcement with a real frame, after capture and engine startup.
+		if (announceTuio) messages.push_back(hello);
+		if (oscSender.sendBundle(messages)) announceTuio = false;
+	};
 
 	soundtable::tracker::TrackerEngine trackerEngine;
 	if (filterIndex.has_value()) {
@@ -417,7 +423,7 @@ int main(int argc, char** argv)
 					messages.push_back(oscSender.buildTuio2DobjAlive({1}));
 					messages.push_back(oscSender.buildTuio2DobjSet(1, 1, x, y, angleRad));
 					messages.push_back(oscSender.buildTuio2DobjFseq(tuioFrameSeq++));
-					(void)oscSender.sendBundle(messages);
+					sendTuioFrame(messages);
 				} else {
 					std::vector<OscSender::Message> messages;
 					messages.reserve(1);
@@ -615,7 +621,7 @@ int main(int argc, char** argv)
 						        angleRad, vx, vy, omega));
 					}
 					messages.push_back(oscSender.buildTuio2DobjFseq(tuioFrameSeq++));
-					(void)oscSender.sendBundle(messages);
+					sendTuioFrame(messages);
 
 				} else if (outputMode == soundtable::tracker::TuioOutputMode::LegacyOsc) {
 					std::vector<OscSender::Message> messages;
