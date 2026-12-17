@@ -267,11 +267,13 @@ appimage:
     # Las rutas vivas (cámara mjpeg/yuyv, imshow, FluidSynth con
     # audio.driver=null, zip/curl/fontconfig) nunca invocan los codecs
     # podados, así que sus refs lazy colgantes son inofensivas.
+    # MJPEG decoding initializes OpenCV's imgcodecs registry, including
+    # decoders for other formats. Keep its OpenEXR, GDAL, and GDCM libraries.
     RUN set -eux; \
         LIBDIR=/AppDir/usr/lib; \
         BINDIR=/AppDir/usr/bin; \
         du -sh /AppDir; \
-        SEEDS="libgdal.so.30 libx265.so.199 libdav1d.so.5 libde265.so.0 libheif.so.1 libcodec2.so.1.0 libshine.so.3 libopenmpt.so.0 libgme.so.0 libbluray.so.2 libudfread.so.0 librsvg-2.so.2 libchromaprint.so.1 libsrt-gnutls.so.1.4 libzmq.so.5 libnorm.so.1 libpgm-5.3.so.0 libgphoto2.so.6 libdc1394.so.25 libraw1394.so.11 libgdcmMSFF.so.3.0 libIlmImf-2_5.so.25"; \
+        SEEDS="libx265.so.199 libdav1d.so.5 libde265.so.0 libheif.so.1 libcodec2.so.1.0 libshine.so.3 libopenmpt.so.0 libgme.so.0 libbluray.so.2 libudfread.so.0 librsvg-2.so.2 libchromaprint.so.1 libsrt-gnutls.so.1.4 libzmq.so.5 libnorm.so.1 libpgm-5.3.so.0 libgphoto2.so.6 libdc1394.so.25 libraw1394.so.11"; \
         for soname in $SEEDS; do \
             [ -e "$LIBDIR/$soname" ] || continue; \
             for f in "$LIBDIR"/*.so* "$BINDIR"/*; do \
