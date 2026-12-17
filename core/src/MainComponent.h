@@ -87,7 +87,6 @@ private:
 
     void paintObjectsAndPanels(juce::Graphics& g,
                                const juce::Rectangle<float>& bounds,
-                               juce::Point<float> centre,
                                double bpmLabelAlpha,
                                double nowSeconds);
 
@@ -127,6 +126,8 @@ private:
     static juce::Point<float> objectTableToScreen(
         const soundtable::ObjectInstance& obj,
         const juce::Rectangle<float>& bounds);
+
+    [[nodiscard]] float moduleControlRotation(const soundtable::ObjectInstance& obj) const;
 
     // Generic pointer handlers shared by mouse and external TUIO
     // cursor input.

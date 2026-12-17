@@ -44,48 +44,6 @@ std::string makeModulePairKey(const soundtable::Connection& conn)
     return key;
 }
 
-bool isConnectionGeometricallyActive(const soundtable::ObjectInstance& fromObj,
-                                     const soundtable::ObjectInstance& toObj)
-{
-    // ObjectInstance positions are expressed in a centre-origin table
-    // coordinate system where the table centre is (0,0) and the table
-    // border lies at radius 1. Work directly in that space so geometric
-    // tests remain independent of the current component size.
-
-    const float fromDx = fromObj.x();
-    const float fromDy = fromObj.y();
-    const float toDx = toObj.x();
-    const float toDy = toObj.y();
-
-    // Ignore degenerate cases extremely close to the table centre to
-    // avoid noisy angle estimates.
-    if (std::abs(fromDx) < 1.0e-4F && std::abs(fromDy) < 1.0e-4F) {
-        return false;
-    }
-    if (std::abs(toDx) < 1.0e-4F && std::abs(toDy) < 1.0e-4F) {
-        return false;
-    }
-
-    const float fromAngle = std::atan2(fromDy, fromDx);
-    const float toAngle = std::atan2(toDy, toDx);
-
-    float diff = toAngle - fromAngle;
-    const float pi = juce::MathConstants<float>::pi;
-    const float twoPi = juce::MathConstants<float>::twoPi;
-    while (diff > pi) {
-        diff -= twoPi;
-    }
-    while (diff < -pi) {
-        diff += twoPi;
-    }
-
-    // Use a 120º cone (60º half-angle) around the centre so that
-    // modules only form a dynamic connection when they are reasonably
-    // aligned in direction, not across the whole quadrant.
-    const float halfCone = juce::degreesToRadians(60.0F);
-    return std::abs(diff) <= halfCone;
-}
-
 juce::File loadFile(const juce::String& relativePath)
 {
     // First, try to load from the user resource directory (XDG-based).

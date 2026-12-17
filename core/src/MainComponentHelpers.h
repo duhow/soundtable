@@ -6,6 +6,7 @@
 #include <juce_graphics/juce_graphics.h>
 
 #include "core/SpatialConnection.h"
+#include "core/SpatialRoutingGeometry.h"
 
 namespace soundtable::ui {
 
@@ -23,10 +24,7 @@ std::string makeModulePairKey(const std::string& fromId,
                               const std::string& toId);
 std::string makeModulePairKey(const Connection& conn);
 
-// Returns true if `toObj` lies inside a ~120º cone whose vertex is at
-// the centre of the table and whose axis points towards `fromObj`.
-bool isConnectionGeometricallyActive(const soundtable::ObjectInstance& fromObj,
-                                     const soundtable::ObjectInstance& toObj);
+using soundtable::isConnectionGeometricallyActive;
 
 // Check if line segment (p1->p2) intersects with segment (q1->q2).
 // Uses a threshold distance to account for near-misses (touching).

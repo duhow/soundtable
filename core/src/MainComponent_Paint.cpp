@@ -256,6 +256,11 @@ bool MainComponent::computeInsideMusicArea(
     return (dx * dx + dy * dy) <= 1.0F;
 }
 
+float MainComponent::moduleControlRotation(const soundtable::ObjectInstance& obj) const
+{
+    return soundtable::moduleControlRotation(obj, scene_, audioEngine_.audioGraph().edges());
+}
+
 // Helper to map an ObjectInstance on the table (centre-origin
 // coordinates with radius 1) to component-space pixels.
 juce::Point<float> MainComponent::objectTableToScreen(
@@ -1510,7 +1515,7 @@ void MainComponent::paint(juce::Graphics& g)
     // ---------------------------------------------------------------------
     // Objects: aura + parameter arcs + icon + label.
     // ---------------------------------------------------------------------
-    paintObjectsAndPanels(g, bounds, centre, bpmLabelAlpha, nowSeconds);
+    paintObjectsAndPanels(g, bounds, bpmLabelAlpha, nowSeconds);
 
     // Sequencer widgets anchored to table objects.
     paintSequencerOverlays(g, bounds, centre);
@@ -2628,7 +2633,6 @@ void MainComponent::paintCentralPulses(juce::Graphics& g,
 void MainComponent::paintObjectsAndPanels(
     juce::Graphics& g,
     const juce::Rectangle<float>& bounds,
-    juce::Point<float> centre,
     const double bpmLabelAlpha,
     const double nowSeconds)
 {
@@ -2700,25 +2704,8 @@ void MainComponent::paintObjectsAndPanels(
         const juce::Colour bodyColour =
             getBodyColourForObject(object, isBodyMuted);
 
-        // Compute the orientation of the module when it lives in the
-        // musical area. Modules outside the table (or docked) keep a
-        // fixed screen-space orientation. Inside the music surface
-        // they are rotated so that their local "up" axis aligns with
-        // the radial audio line (white) connecting them to the master
-        // centre.
         const bool insideMusic = isInsideMusicArea(object);
-        float rotationAngle = 0.0F;
-        if (insideMusic) {
-            const float dx = cx - centre.x;
-            const float dy = cy - centre.y;
-            // Align the module's local "up" axis with the radial
-            // audio line. Compensate a 90-degree offset so that the
-            // visual upright orientation matches the direction of the
-            // white line instead of being rotated to its side.
-            rotationAngle =
-                std::atan2(dy, dx) -
-                juce::MathConstants<float>::halfPi;
-        }
+        const float rotationAngle = moduleControlRotation(object);
 
         juce::Graphics::ScopedSaveState nodeTransform(g);
         if (insideMusic) {

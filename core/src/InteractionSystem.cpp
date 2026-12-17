@@ -100,16 +100,7 @@ void InteractionSystem::handlePointerDown(const PointerEvent& event)
             const float cx = centrePos.x;
             const float cy = centrePos.y;
 
-            const auto boundsF = bounds.toFloat();
-            const auto tableCentre = boundsF.getCentre();
-            const float dx = cx - tableCentre.x;
-            const float dy = cy - tableCentre.y;
-            float rotationAngle = 0.0F;
-            if (owner_.isInsideMusicArea(*panelObject)) {
-                rotationAngle =
-                    std::atan2(dy, dx) -
-                    juce::MathConstants<float>::halfPi;
-            }
+            const float rotationAngle = owner_.moduleControlRotation(*panelObject);
 
             juce::Point<float> localPos = position;
             if (rotationAngle != 0.0F) {
@@ -563,14 +554,7 @@ void InteractionSystem::handlePointerDown(const PointerEvent& event)
         const auto cy = centrePos.y;
 
         const bool insideMusic = owner_.isInsideMusicArea(object);
-        float rotationAngle = 0.0F;
-        if (insideMusic) {
-            const float dx = cx - bounds.getCentreX();
-            const float dy = cy - bounds.getCentreY();
-            rotationAngle =
-                std::atan2(dy, dx) -
-                juce::MathConstants<float>::halfPi;
-        }
+        const float rotationAngle = owner_.moduleControlRotation(object);
 
         const auto modIt = modules.find(object.logical_id());
         const soundtable::AudioModule* moduleForObject =
@@ -1446,15 +1430,7 @@ void InteractionSystem::handlePointerDrag(const PointerEvent& event)
                 // hit-tests in handlePointerDown so that the
                 // LoopFiles content area stays aligned with the
                 // rotated module.
-                const auto tableCentre = bounds.getCentre();
-                const float dx = cx - tableCentre.x;
-                const float dy = cy - tableCentre.y;
-                float rotationAngle = 0.0F;
-                if (owner_.isInsideMusicArea(object)) {
-                    rotationAngle =
-                        std::atan2(dy, dx) -
-                        juce::MathConstants<float>::halfPi;
-                }
+                const float rotationAngle = owner_.moduleControlRotation(object);
 
                 juce::Point<float> localPos = position;
                 if (rotationAngle != 0.0F) {
@@ -1655,16 +1631,7 @@ void InteractionSystem::handlePointerDrag(const PointerEvent& event)
                         const float cx = centrePos.x;
                         const float cy = centrePos.y;
 
-                        const auto boundsF = bounds.toFloat();
-                        const auto tableCentre = boundsF.getCentre();
-                        const float dx = cx - tableCentre.x;
-                        const float dy = cy - tableCentre.y;
-                        float rotationAngle = 0.0F;
-                        if (owner_.isInsideMusicArea(*panelObject)) {
-                            rotationAngle =
-                                std::atan2(dy, dx) -
-                                juce::MathConstants<float>::halfPi;
-                        }
+                        const float rotationAngle = owner_.moduleControlRotation(*panelObject);
 
                         juce::Point<float> localPos = position;
                         if (rotationAngle != 0.0F) {
@@ -1776,16 +1743,7 @@ void InteractionSystem::handlePointerDrag(const PointerEvent& event)
                     const float cx = centrePos.x;
                     const float cy = centrePos.y;
 
-                    const auto boundsF = bounds.toFloat();
-                    const auto tableCentre = boundsF.getCentre();
-                    const float dx = cx - tableCentre.x;
-                    const float dy = cy - tableCentre.y;
-                    float rotationAngle = 0.0F;
-                    if (owner_.isInsideMusicArea(*panelObject)) {
-                        rotationAngle =
-                            std::atan2(dy, dx) -
-                            juce::MathConstants<float>::halfPi;
-                    }
+                    const float rotationAngle = owner_.moduleControlRotation(*panelObject);
 
                     juce::Point<float> localPos = position;
                     if (rotationAngle != 0.0F) {
@@ -1839,14 +1797,7 @@ void InteractionSystem::handlePointerDrag(const PointerEvent& event)
         const float cy = centre.y + object.y() * tableRadius;
 
         const bool insideMusic = owner_.isInsideMusicArea(object);
-        float rotationAngle = 0.0F;
-        if (insideMusic) {
-            const float dx = cx - boundsLocal.getCentreX();
-            const float dy = cy - boundsLocal.getCentreY();
-            rotationAngle =
-                std::atan2(dy, dx) -
-                juce::MathConstants<float>::halfPi;
-        }
+        const float rotationAngle = owner_.moduleControlRotation(object);
 
         juce::Point<float> mousePos = position;
         if (insideMusic) {
@@ -1985,14 +1936,7 @@ void InteractionSystem::handlePointerDrag(const PointerEvent& event)
         const float cy = centre.y + object.y() * tableRadius;
 
         const bool insideMusic = owner_.isInsideMusicArea(object);
-        float rotationAngle = 0.0F;
-        if (insideMusic) {
-            const float dx = cx - bounds.getCentreX();
-            const float dy = cy - bounds.getCentreY();
-            rotationAngle =
-                std::atan2(dy, dx) -
-                juce::MathConstants<float>::halfPi;
-        }
+        const float rotationAngle = owner_.moduleControlRotation(object);
 
         juce::Point<float> mousePos = position;
         if (insideMusic) {
@@ -2465,15 +2409,7 @@ void InteractionSystem::handlePointerUp(const PointerEvent& event)
                 // Match the same rotation logic used for panel hit-tests
                 // in handlePointerDown so that the LoopFiles content
                 // area stays aligned with the rotated module.
-                const auto tableCentre = bounds.getCentre();
-                const float dx = cx - tableCentre.x;
-                const float dy = cy - tableCentre.y;
-                float rotationAngle = 0.0F;
-                if (owner_.isInsideMusicArea(object)) {
-                    rotationAngle =
-                        std::atan2(dy, dx) -
-                        juce::MathConstants<float>::halfPi;
-                }
+                const float rotationAngle = owner_.moduleControlRotation(object);
 
                 juce::Point<float> localPos = owner_.lastPointerPosition_;
                 if (rotationAngle != 0.0F) {
@@ -2541,15 +2477,7 @@ void InteractionSystem::handlePointerUp(const PointerEvent& event)
                 const float cx = centrePos.x;
                 const float cy = centrePos.y;
 
-                const auto tableCentre = bounds.getCentre();
-                const float dx = cx - tableCentre.x;
-                const float dy = cy - tableCentre.y;
-                float rotationAngle = 0.0F;
-                if (owner_.isInsideMusicArea(object)) {
-                    rotationAngle =
-                        std::atan2(dy, dx) -
-                        juce::MathConstants<float>::halfPi;
-                }
+                const float rotationAngle = owner_.moduleControlRotation(object);
 
                 juce::Point<float> localPos = owner_.lastPointerPosition_;
                 if (rotationAngle != 0.0F) {
@@ -2692,16 +2620,7 @@ void InteractionSystem::handlePointerUp(const PointerEvent& event)
 
                         const bool insideMusic =
                             owner_.isInsideMusicArea(object);
-                        float rotationAngle = 0.0F;
-                        if (insideMusic) {
-                            const auto tableCentre =
-                                boundsLocal.getCentre();
-                            const float dx = cx - tableCentre.x;
-                            const float dy = cy - tableCentre.y;
-                            rotationAngle =
-                                std::atan2(dy, dx) -
-                                juce::MathConstants<float>::halfPi;
-                        }
+                        const float rotationAngle = owner_.moduleControlRotation(object);
 
                         juce::Point<float> localPos =
                             owner_.lastPointerPosition_;
@@ -2991,15 +2910,7 @@ void InteractionSystem::handleWheel(const WheelEvent& event)
                 const float cx = centrePos.x;
                 const float cy = centrePos.y;
 
-                const auto tableCentre = bounds.getCentre();
-                const float dx = cx - tableCentre.x;
-                const float dy = cy - tableCentre.y;
-                float rotationAngle = 0.0F;
-                if (owner_.isInsideMusicArea(object)) {
-                    rotationAngle =
-                        std::atan2(dy, dx) -
-                        juce::MathConstants<float>::halfPi;
-                }
+                const float rotationAngle = owner_.moduleControlRotation(object);
 
                 juce::Point<float> localPos = event.position;
                 if (rotationAngle != 0.0F) {
@@ -3080,15 +2991,7 @@ void InteractionSystem::handleWheel(const WheelEvent& event)
             const float cx = centrePos.x;
             const float cy = centrePos.y;
 
-            const auto tableCentre = bounds.getCentre();
-            const float dx = cx - tableCentre.x;
-            const float dy = cy - tableCentre.y;
-            float rotationAngle = 0.0F;
-            if (owner_.isInsideMusicArea(object)) {
-                rotationAngle =
-                    std::atan2(dy, dx) -
-                    juce::MathConstants<float>::halfPi;
-            }
+            const float rotationAngle = owner_.moduleControlRotation(object);
 
             juce::Point<float> localPos = event.position;
             if (rotationAngle != 0.0F) {

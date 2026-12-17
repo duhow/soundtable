@@ -1,15 +1,71 @@
 #include <cassert>
+#include <cmath>
 #include <memory>
 
 #include "core/AudioModules.h"
 #include "core/AudioRenderPlan.h"
 #include "core/SpatialConnection.h"
+#include "core/SpatialRoutingGeometry.h"
 
 using namespace soundtable;
 
 std::string muteKey(const Connection& connection)
 {
     return makeConnectionMuteKey(connection, PortSignalKind::kAudio);
+}
+
+void testModuleControlsFaceSingleOutput()
+{
+    Scene scene;
+    assert(scene.AddModule(std::make_unique<OscillatorModule>("source")));
+    assert(scene.AddModule(std::make_unique<FilterModule>("filter")));
+    assert(scene.AddModule(std::make_unique<SequencerModule>("sequencer")));
+    assert(scene.AddModule(std::make_unique<OutputModule>(MASTER_OUTPUT_ID)));
+    const auto place = [&](int id, const char* module, float x, float y, bool docked = false) {
+        ObjectInstance object(id, module, x, y, 0.0F, docked);
+        object.set_inside_music_area(!docked);
+        scene.UpsertObject(object);
+    };
+    place(1, "source", 0.6F, 0.0F);
+    place(2, "filter", 0.6F, 0.4F);
+    place(3, "sequencer", 0.6F, -0.4F);
+    place(-1, MASTER_OUTPUT_ID, 0.6F, -0.4F);
+
+    AudioGraph graph;
+    const auto faces = [&](int id, float x, float y) {
+        const auto angle = moduleControlRotation(scene.objects().at(id), scene, graph.edges());
+        // The rotated local up vector is the direction in which the controls face.
+        assert(std::abs(std::sin(angle) - x) < 1.0e-5F);
+        assert(std::abs(-std::cos(angle) - y) < 1.0e-5F);
+    };
+    graph.RebuildFromScene(scene);
+    faces(1, -1.0F, 0.0F);  // Master is the table centre, not its stored object.
+
+    const Connection automatic{"source", "out", "filter", "in"};
+    assert(scene.AddConnection(automatic));
+    assert(scene.AddConnection({"sequencer", "out", "source", "in"}));
+    graph.RebuildFromScene(scene);
+    faces(1, 0.0F, 1.0F);  // Face the Filter, not the incoming Sequencer.
+    faces(3, 0.0F, 1.0F);  // MIDI outputs also orient their source.
+
+    place(2, "filter", 0.6F, -0.4F);
+    faces(1, 0.0F, -1.0F);  // Follow the target without a topology edit.
+    place(2, "filter", -0.4F, 0.4F);
+    faces(1, -1.0F, 0.0F);  // Automatic connection is outside its cone.
+    place(2, "filter", 0.6F, 0.4F, true);
+    faces(1, -1.0F, 0.0F);  // Ignore a docked destination before a graph refresh.
+
+    place(2, "filter", 0.0F, 0.4F);
+    assert(scene.ToggleHardlink(automatic));
+    graph.RebuildFromScene(scene);
+    const float length = std::hypot(0.6F, 0.4F);
+    faces(1, -0.6F / length, 0.4F / length);  // Hardlink ignores the cone.
+
+    assert(scene.AddConnection({"source", "out", MASTER_OUTPUT_ID, "in", true}));
+    graph.RebuildFromScene(scene);
+    faces(1, -1.0F, 0.0F);  // Multiple outputs retain radial orientation.
+    place(1, "source", 0.6F, 0.0F, true);
+    faces(1, 0.0F, -1.0F);  // Docked controls retain screen orientation.
 }
 
 void testLoopRerouteAcrossInactiveFrame()
@@ -64,6 +120,7 @@ void testLoopRerouteAcrossInactiveFrame()
 
 int main()
 {
+    testModuleControlsFaceSingleOutput();
     testLoopRerouteAcrossInactiveFrame();
     Scene scene;
     assert(scene.AddModule(std::make_unique<OscillatorModule>("source")));
