@@ -542,9 +542,7 @@ void MainComponent::paint(juce::Graphics& g)
 
         const std::string connKey = makeConnectionKey(conn);
 
-        const bool explicitlyMuted =
-            mutedConnections_.find(connKey) !=
-            mutedConnections_.end();
+        const bool explicitlyMuted = isConnectionMuted(conn);
 
         const bool audioConnEndpointsActive =
             isAudioConnection(conn) &&
@@ -671,7 +669,7 @@ void MainComponent::paint(juce::Graphics& g)
                 for (const auto& route : audioEdges) {
                     if (route.from_module_id == object.logical_id() &&
                         route.to_module_id == soundtable::MASTER_OUTPUT_ID) {
-                        open |= !mutedConnections_.contains(makeConnectionKey(route.as_connection()));
+                        open |= !isConnectionMuted(route.as_connection());
                         hardlink |= route.is_hardlink;
                     }
                 }
@@ -931,9 +929,7 @@ void MainComponent::paint(juce::Graphics& g)
                         hasHardlinkToMaster = true;
                     }
 
-                    const std::string key = makeConnectionKey(conn.as_connection());
-                    if (mutedConnections_.find(key) !=
-                        mutedConnections_.end()) {
+                    if (isConnectionMuted(conn.as_connection())) {
                         isRadialMuted = true;
                         // Still continue scanning so that
                         // hasHardlinkToMaster can be set even when
@@ -998,16 +994,13 @@ void MainComponent::paint(juce::Graphics& g)
                         continue;
                     }
 
-                    const std::string key = makeConnectionKey(conn);
-                    const bool connIsMuted =
-                        mutedConnections_.find(key) !=
-                        mutedConnections_.end();
+                    const bool connIsMuted = isConnectionMuted(conn);
                     if (connIsMuted) {
                         continue;
                     }
 
                     hasSampleplayUpstream = true;
-                    sampleplayUpstreamConnKey = key;
+                    sampleplayUpstreamConnKey = makeConnectionKey(conn);
                     break;
                 }
             }
@@ -1064,9 +1057,7 @@ void MainComponent::paint(juce::Graphics& g)
                         continue;
                     }
 
-                    const std::string key = makeConnectionKey(conn);
-                    if (mutedConnections_.find(key) !=
-                        mutedConnections_.end()) {
+                    if (isConnectionMuted(conn)) {
                         continue;
                     }
 
@@ -1099,7 +1090,7 @@ void MainComponent::paint(juce::Graphics& g)
                             continue;
                         }
 
-                        const auto vsIt = vsMap->find(key);
+                        const auto vsIt = vsMap->find(makeConnectionKey(conn));
                         if (vsIt == vsMap->end()) {
                             continue;
                         }
@@ -1190,10 +1181,7 @@ void MainComponent::paint(juce::Graphics& g)
                             continue;
                         }
 
-                        const std::string key =
-                            makeConnectionKey(conn.as_connection());
-                        if (mutedConnections_.find(key) !=
-                            mutedConnections_.end()) {
+                        if (isConnectionMuted(conn.as_connection())) {
                             continue;
                         }
 
@@ -1641,9 +1629,7 @@ void MainComponent::paint(juce::Graphics& g)
                         continue;
                     }
 
-                    const std::string key = makeConnectionKey(conn);
-                    if (mutedConnections_.find(key) !=
-                        mutedConnections_.end()) {
+                    if (isConnectionMuted(conn)) {
                         isBodyMuted = true;
                         break;
                     }
@@ -2316,10 +2302,7 @@ void MainComponent::paintModuleConnections(
                     continue;
                 }
 
-                const std::string upstreamKey =
-                    makeConnectionKey(ic);
-                if (mutedConnections_.find(upstreamKey) !=
-                    mutedConnections_.end()) {
+                if (isConnectionMuted(ic)) {
                     continue;
                 }
 
@@ -2332,7 +2315,7 @@ void MainComponent::paintModuleConnections(
                     continue;
                 }
 
-                const auto vsIt = vsMapAgg->find(upstreamKey);
+                const auto vsIt = vsMapAgg->find(makeConnectionKey(ic));
                 if (vsIt == vsMapAgg->end()) {
                     continue;
                 }
@@ -2708,9 +2691,7 @@ void MainComponent::paintObjectsAndPanels(
                 continue;
             }
 
-            const std::string key = makeConnectionKey(conn);
-            if (mutedConnections_.find(key) !=
-                mutedConnections_.end()) {
+            if (isConnectionMuted(conn)) {
                 isBodyMuted = true;
                 break;
             }
@@ -4779,9 +4760,7 @@ void MainComponent::paintDockAndHud(
                         continue;
                     }
 
-                    const std::string key = makeConnectionKey(conn);
-                    if (mutedConnections_.find(key) !=
-                        mutedConnections_.end()) {
+                    if (isConnectionMuted(conn)) {
                         isBodyMuted = true;
                         break;
                     }

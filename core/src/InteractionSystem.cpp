@@ -1214,15 +1214,14 @@ void InteractionSystem::handlePointerDown(const PointerEvent& event)
                 // mutedConnections_. When the connection is already
                 // muted at the start of the gesture, remember that so
                 // that releasing the hold can clear that mute.
-                const bool isCurrentlyMuted =
-                    owner_.mutedConnections_.find(key) !=
-                    owner_.mutedConnections_.end();
+                const bool isCurrentlyMuted = owner_.isConnectionMuted(conn);
                 owner_.activeConnectionHold_ = MainComponent::ConnectionHoldState{
                     key,
                     0,   // Not an object-to-center line.
                     false,
                     splitPoint,
-                    isCurrentlyMuted};
+                    isCurrentlyMuted,
+                    owner_.connectionMuteKey(conn)};
 
                 owner_.repaintWithRateLimit();
                 return;
@@ -1276,9 +1275,7 @@ void InteractionSystem::handlePointerDown(const PointerEvent& event)
                         continue;
                     }
 
-                    const std::string key = makeConnectionKey(conn.as_connection());
-                    if (owner_.mutedConnections_.find(key) !=
-                        owner_.mutedConnections_.end()) {
+                    if (owner_.isConnectionMuted(conn.as_connection())) {
                         isRadialMuted = true;
                         break;
                     }
@@ -1289,7 +1286,8 @@ void InteractionSystem::handlePointerDown(const PointerEvent& event)
                     id,
                     true,
                     splitPoint,
-                    isRadialMuted
+                    isRadialMuted,
+                    {}
                 };
 
                 owner_.repaintWithRateLimit();
@@ -2380,7 +2378,6 @@ void InteractionSystem::handlePointerUp(const PointerEvent& event)
 
     const auto bounds = owner_.getLocalBounds().toFloat();
     const auto& objects = owner_.scene_.objects();
-    const auto& connections = owner_.scene_.connections();
     const auto& modules = owner_.scene_.modules();
 
     // Before applying cut-gesture semantics, propagate pointer-up to
@@ -2604,7 +2601,6 @@ void InteractionSystem::handlePointerUp(const PointerEvent& event)
                     const auto& obj = objIt->second;
                     const std::string moduleId = obj.logical_id();
 
-                    bool justUnmutedMaster = false;
                     for (const auto& conn : owner_.audioEngine_.audioGraph().audio_edges_view()) {
                         if (conn.from_module_id != moduleId ||
                             conn.to_module_id !=
@@ -2612,39 +2608,11 @@ void InteractionSystem::handlePointerUp(const PointerEvent& event)
                             continue;
                         }
 
-                        const std::string key =
-                            makeConnectionKey(conn.as_connection());
-                        const auto it = owner_.mutedConnections_.find(key);
-                        if (it != owner_.mutedConnections_.end()) {
-                            owner_.mutedConnections_.erase(it);
-                            justUnmutedMaster |= !conn.is_hardlink;
-                        }
-                    }
-
-                    if (justUnmutedMaster) {
-                        const std::string prefix = moduleId + ":";
-                        std::vector<std::string> keysToErase;
-                        keysToErase.reserve(
-                            owner_.mutedConnections_.size());
-
-                        for (const auto& key : owner_.mutedConnections_) {
-                            if (key.rfind(prefix, 0) == 0U) {
-                                keysToErase.push_back(key);
-                            }
-                        }
-
-                        for (const auto& key : keysToErase) {
-                            owner_.mutedConnections_.erase(key);
-                        }
+                        owner_.mutedConnections_.erase(owner_.connectionMuteKey(conn.as_connection()));
                     }
                 }
-            } else if (!hold.is_object_line &&
-                       !hold.connection_key.empty()) {
-                const auto it =
-                    owner_.mutedConnections_.find(hold.connection_key);
-                if (it != owner_.mutedConnections_.end()) {
-                    owner_.mutedConnections_.erase(it);
-                }
+            } else if (!hold.is_object_line) {
+                owner_.mutedConnections_.erase(hold.mute_key);
             }
         }
 
@@ -2652,12 +2620,6 @@ void InteractionSystem::handlePointerUp(const PointerEvent& event)
     }
 
     // Apply mute toggle to lines that were cut during touch drag.
-
-    // Precompute mapping from module id to object id using the shared
-    // geometry cache so that hit-testing and mute propagation logic are
-    // consistent across audio, paint and input paths.
-    const auto geometry = owner_.buildGeometryCache();
-    const auto& moduleToObjectId = geometry.moduleToObjectId;
 
     // Object-to-centre lines: cutting this line is equivalent to
     // toggling the implicit connection from the module to the master
@@ -2672,162 +2634,26 @@ void InteractionSystem::handlePointerUp(const PointerEvent& event)
         const auto& obj = objIt->second;
         const std::string moduleId = obj.logical_id();
 
-        bool justUnmutedMaster = false;
-
-        // Find the implicit connection module -> Output (-1) and
-        // toggle its mute state.
+        // Toggle the current Master link, whether implicit or hardlinked.
         for (const auto& conn : owner_.audioEngine_.audioGraph().audio_edges_view()) {
             if (conn.from_module_id != moduleId ||
                 conn.to_module_id != soundtable::MASTER_OUTPUT_ID) {
                 continue;
             }
 
-            const std::string key = makeConnectionKey(conn.as_connection());
-            const auto it = owner_.mutedConnections_.find(key);
-            if (it != owner_.mutedConnections_.end()) {
-                // Master route was muted; unmute it.
-                owner_.mutedConnections_.erase(it);
-                justUnmutedMaster |= !conn.is_hardlink;
-            } else {
-                // Master route was unmuted; mute it.
+            const auto key = owner_.connectionMuteKey(conn.as_connection());
+            if (owner_.mutedConnections_.erase(key) == 0U) {
                 owner_.mutedConnections_.insert(key);
-            }
-        }
-
-        // If we have just unmuted the master route for this module,
-        // clear any stored per-connection mute state for all edges
-        // originating from it, incluyendo conexiones que ya no estén
-        // presentes en la Scene pero cuyo estado mute persista en
-        // mutedConnections_. Esto modela un "reset global de mute"
-        // para el generador: una vez que el usuario des-silencia la
-        // radial, todas las rutas salientes (existentes o futuras)
-        // parten sin mute heredado.
-        if (justUnmutedMaster) {
-            const std::string prefix = moduleId + ":";
-            std::vector<std::string> keysToErase;
-            keysToErase.reserve(owner_.mutedConnections_.size());
-
-            for (const auto& key : owner_.mutedConnections_) {
-                if (key.rfind(prefix, 0) == 0U) {
-                    keysToErase.push_back(key);
-                }
-            }
-
-            for (const auto& key : keysToErase) {
-                owner_.mutedConnections_.erase(key);
             }
         }
     }
 
-    // For module-to-module connections, cutting a line toggles mute for
-    // that specific connection key. Additionally, when this is the only
-    // active outgoing connection from the source module (ignoring the
-    // implicit module→master auto-wire), we mirror the mute state onto
-    // the module→Output(MASTER_OUTPUT_ID) connection so that the mute
-    // persists when
-    // the topology changes between module→module and module→master.
-    for (const auto& connKey : owner_.touchCutConnections_) {
-        const bool wasMuted =
-            owner_.mutedConnections_.find(connKey) != owner_.mutedConnections_.end();
-
-        const soundtable::Connection* matchedConn = nullptr;
-        for (const auto& conn : connections) {
-            if (makeConnectionKey(conn) == connKey) {
-                matchedConn = &conn;
-                break;
-            }
-        }
-        std::string srcModuleId;
-        bool hasSingleActiveConnection = false;
-
-        if (matchedConn != nullptr) {
-            srcModuleId = matchedConn->from_module_id;
-
-            const auto fromObjIt =
-                moduleToObjectId.find(srcModuleId);
-            const soundtable::ObjectInstance* fromObj = nullptr;
-            if (fromObjIt != moduleToObjectId.end()) {
-                const auto objIt = objects.find(fromObjIt->second);
-                if (objIt != objects.end()) {
-                    fromObj = &objIt->second;
-                }
-            }
-
-            if (fromObj != nullptr && owner_.isInsideMusicArea(*fromObj)) {
-                std::size_t activeOutgoingCount = 0;
-                for (const auto& conn : connections) {
-                    if (conn.from_module_id != srcModuleId) {
-                        continue;
-                    }
-
-                    // Ignore auto-wired connections to the invisible
-                    // Output/master module so they do not influence the
-                    // "only one connection" rule from the user's
-                    // perspective.
-                    if (conn.to_module_id == soundtable::MASTER_OUTPUT_ID) {
-                        continue;
-                    }
-
-                    const auto toObjIt =
-                        moduleToObjectId.find(conn.to_module_id);
-                    if (toObjIt == moduleToObjectId.end()) {
-                        continue;
-                    }
-
-                    const auto objIt = objects.find(toObjIt->second);
-                    if (objIt == objects.end()) {
-                        continue;
-                    }
-
-                    const auto& toObj = objIt->second;
-                    if (!owner_.isInsideMusicArea(toObj)) {
-                        continue;
-                    }
-
-                    if (!conn.is_hardlink &&
-                        !isConnectionGeometricallyActive(*fromObj,
-                                                         toObj)) {
-                        continue;
-                    }
-
-                    ++activeOutgoingCount;
-                }
-
-                hasSingleActiveConnection =
-                    (activeOutgoingCount == 1U);
-            }
-        }
-
-        // Toggle per-connection mute state.
-        if (wasMuted) {
-            owner_.mutedConnections_.erase(connKey);
-        } else {
-            owner_.mutedConnections_.insert(connKey);
-        }
-
-        // When muting (not unmuting) the only active outgoing
-        // connection from a module, mirror that mute state onto its
-        // implicit module→Output(MASTER_OUTPUT_ID) connection so that
-        // the module
-        // stays muted even if the downstream module is later
-        // disconnected and the path reverts to module→master.
-        if (matchedConn != nullptr && hasSingleActiveConnection) {
-            for (const auto& conn : connections) {
-                if (conn.is_hardlink || conn.from_module_id != srcModuleId ||
-                    conn.to_module_id != soundtable::MASTER_OUTPUT_ID) {
-                    continue;
-                }
-
-                const std::string masterKey = makeConnectionKey(conn);
-                if (!wasMuted) {
-                    // We are muting the only active connection:
-                    // also mute the master route.
-                    owner_.mutedConnections_.insert(masterKey);
-                } else {
-                    // We are unmuting that connection: unmute the
-                    // master route as well.
-                    owner_.mutedConnections_.erase(masterKey);
-                }
+    // Hit testing identifies the drawn edge; muting uses the route's mute key.
+    for (const auto& conn : owner_.scene_.connections()) {
+        if (owner_.touchCutConnections_.contains(makeConnectionKey(conn))) {
+            const auto key = owner_.connectionMuteKey(conn);
+            if (owner_.mutedConnections_.erase(key) == 0U) {
+                owner_.mutedConnections_.insert(key);
             }
         }
     }
@@ -2848,6 +2674,8 @@ void InteractionSystem::handlePointerUp(const PointerEvent& event)
             const int modeCount = static_cast<int>(modes.size());
 
             if (modeCount > 0) {
+                const auto geometry = owner_.buildGeometryCache();
+                const auto& moduleToObjectId = geometry.moduleToObjectId;
                 const auto objIdIt =
                     moduleToObjectId.find(owner_.modeSelection_.moduleId);
                 if (objIdIt != moduleToObjectId.end()) {

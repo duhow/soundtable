@@ -108,7 +108,7 @@ void MainComponent::updateAudioRoutingAndVoices(
                 activeConnectionHold_->object_id == obj->second) {
                 return false;
             }
-            return !mutedConnections_.contains(makeConnectionKey(edge.as_connection()));
+            return !isConnectionMuted(edge.as_connection());
         });
     };
 
@@ -174,7 +174,7 @@ void MainComponent::updateAudioRoutingAndVoices(
             }
             const auto* to = findActiveObject(edge.to_module_id);
             const auto key = makeConnectionKey(edge.as_connection());
-            return to != nullptr && !mutedConnections_.contains(key) &&
+            return to != nullptr && !isConnectionMuted(edge.as_connection()) &&
                 (edge.is_hardlink || isConnectionGeometricallyActive(*from, *to)) &&
                 (!activeConnectionHold_ || activeConnectionHold_->is_object_line ||
                  activeConnectionHold_->connection_key != key);
@@ -314,7 +314,7 @@ void MainComponent::updateAudioRoutingAndVoices(
                         edge.to_port_name,
                         edge.is_hardlink};
                     const std::string key = makeConnectionKey(tmpConn);
-                    if (mutedConnections_.contains(key) ||
+                    if (isConnectionMuted(tmpConn) ||
                         (activeConnectionHold_ && !activeConnectionHold_->is_object_line &&
                          activeConnectionHold_->connection_key == key)) {
                         continue;
@@ -520,11 +520,7 @@ void MainComponent::updateAudioRoutingAndVoices(
                                        edge.to_module_id,
                                        edge.to_port_name,
                                        edge.is_hardlink};
-            const std::string key = makeConnectionKey(tmpConn);
-            const bool connIsMuted =
-                mutedConnections_.find(key) !=
-                mutedConnections_.end();
-            if (connIsMuted) {
+            if (isConnectionMuted(tmpConn)) {
                 continue;
             }
 
@@ -643,11 +639,7 @@ void MainComponent::updateAudioRoutingAndVoices(
                     edge.to_module_id,
                     edge.to_port_name,
                     edge.is_hardlink};
-                const std::string key = makeConnectionKey(tmpConn);
-                const bool connIsMuted =
-                    mutedConnections_.find(key) !=
-                    mutedConnections_.end();
-                if (connIsMuted) {
+                if (isConnectionMuted(tmpConn)) {
                     continue;
                 }
 
@@ -770,11 +762,7 @@ void MainComponent::updateAudioRoutingAndVoices(
                     edge.to_module_id,
                     edge.to_port_name,
                     edge.is_hardlink};
-                const std::string key = makeConnectionKey(tmpConn);
-                const bool connIsMuted =
-                    mutedConnections_.find(key) !=
-                    mutedConnections_.end();
-                if (connIsMuted) {
+                if (isConnectionMuted(tmpConn)) {
                     continue;
                 }
 
@@ -1041,9 +1029,7 @@ void MainComponent::updateAudioRoutingAndVoices(
                 edge.to_port_name,
                 edge.is_hardlink};
             route.connectionKey = makeConnectionKey(tmpConn);
-            route.connectionMuted =
-                mutedConnections_.find(route.connectionKey) !=
-                mutedConnections_.end();
+            route.connectionMuted = isConnectionMuted(tmpConn);
             routes.push_back(std::move(route));
         }
 

@@ -111,6 +111,16 @@ struct EnvelopeAnalysis {
 
 }  // namespace
 
+std::string MainComponent::connectionMuteKey(const soundtable::Connection& connection) const
+{
+    return soundtable::makeConnectionMuteKey(connection, scene_.connection_signal_kind(connection));
+}
+
+bool MainComponent::isConnectionMuted(const soundtable::Connection& connection) const
+{
+    return mutedConnections_.contains(connectionMuteKey(connection));
+}
+
 void MainComponent::refreshInsideMusicAreaFlags()
 {
     if (musicAreaRevision_ == scene_.geometry_revision()) {
@@ -170,7 +180,9 @@ void MainComponent::toggleHardlinkBetweenObjects(
         return;
     }
 
-    (void)scene_.ToggleHardlink(std::move(connection));
+    if (scene_.ToggleHardlink(connection)) {
+        toggledSpatialHardlinks_.insert(makeConnectionKey(connection));
+    }
 }
 
 void MainComponent::prepareSampleplaySchedule(
@@ -189,7 +201,7 @@ void MainComponent::prepareSampleplaySchedule(
         const soundtable::Connection connection{
             edge.from_module_id, edge.from_port_name, edge.to_module_id,
             edge.to_port_name, edge.is_hardlink};
-        return mutedConnections_.contains(makeConnectionKey(connection));
+        return isConnectionMuted(connection);
     };
     const auto objectForModule = [&](const std::string& id)
         -> const soundtable::ObjectInstance* {
@@ -964,13 +976,7 @@ void MainComponent::runSequencerStep(
                 edge.to_module_id,
                 edge.to_port_name,
                 edge.is_hardlink};
-            const std::string connKey =
-                makeConnectionKey(tmpConn);
-            const bool connectionMuted =
-                mutedConnections_.find(connKey) !=
-                mutedConnections_.end();
-
-            if (connectionMuted) {
+            if (isConnectionMuted(tmpConn)) {
                 continue;
             }
 
@@ -1308,8 +1314,11 @@ void MainComponent::reconcileSpatialRouting()
                     (void)scene_.AddModule(std::make_unique<soundtable::OutputModule>(
                         soundtable::MASTER_OUTPUT_ID));
                 }
-                (void)scene_.ToggleHardlink(
-                    {id, "out", soundtable::MASTER_OUTPUT_ID, "in", true});
+                const soundtable::Connection connection{
+                    id, "out", soundtable::MASTER_OUTPUT_ID, "in", true};
+                if (scene_.ToggleHardlink(connection)) {
+                    toggledSpatialHardlinks_.insert(makeConnectionKey(connection));
+                }
             }
         }
 
@@ -1665,9 +1674,17 @@ void MainComponent::timerCallback()
         audioGraphGeometryRevision_ = geometryRevision;
     }
     if (topologyChanged || activityChanged) {
+        auto previousEdges = audioGraphRevision_.has_value() && !toggledSpatialHardlinks_.empty()
+            ? audioEngine_.audioGraph().audio_edges()
+            : std::vector<soundtable::AudioGraph::Edge>{};
         audioEngine_.rebuildAudioGraphFromScene(scene_, activeAudioGraphModules_);
+        soundtable::carrySpatialConnectionMutes(
+            previousEdges, audioEngine_.audioGraph().audio_edges_view(),
+            toggledSpatialHardlinks_, removedSpatialModules_, mutedConnections_);
         audioGraphRevision_ = revision;
     }
+    toggledSpatialHardlinks_.clear();
+    removedSpatialModules_.clear();
 
     // Canonical edge lists derived from the current Scene snapshot.
     const auto& audioEdges = audioEngine_.audioGraph().audio_edges_view();

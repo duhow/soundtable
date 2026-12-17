@@ -5,15 +5,14 @@
 
 #include <juce_graphics/juce_graphics.h>
 
-#include "core/Scene.h"
+#include "core/SpatialConnection.h"
 
 namespace soundtable::ui {
 
 // Convert a 32-bit ARGB integer into a JUCE colour.
 juce::Colour colourFromArgb(std::uint32_t argb);
 
-// Build a stable textual key that identifies a connection uniquely.
-std::string makeConnectionKey(const soundtable::Connection& connection);
+using soundtable::makeConnectionKey;
 
 // Build a stable key for an unordered pair of object ids
 // (order-independent).

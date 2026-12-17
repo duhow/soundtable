@@ -307,9 +307,7 @@ MainComponent::MainComponent(AudioEngine& audioEngine,
                 if (!conn.muted) {
                     continue;
                 }
-                const std::string key =
-                    soundtable::ui::makeConnectionKey(conn);
-                mutedConnections_.insert(key);
+                mutedConnections_.insert(connectionMuteKey(conn));
             }
 
             // If the loaded scene contains a Tempo module, initialise
@@ -600,6 +598,11 @@ MainComponent::MainComponent(AudioEngine& audioEngine,
         [this](std::int32_t /*sessionId*/) {
             handleTuioCursorUp();
         });
+
+    trackingOscReceiver_.setObjectRemovedCallback([this](const std::string& id) {
+        soundtable::resetAutomaticConnectionMute(id, mutedConnections_);
+        removedSpatialModules_.insert(id);
+    });
 
     // Track high-level input activity (OSC vs TUIO) so that the UI
     // can expose a small traffic indicator near the dock. The

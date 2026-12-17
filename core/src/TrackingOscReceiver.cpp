@@ -180,14 +180,23 @@ void TrackingOscReceiver::handleRemoveMessage(const juce::OSCMessage& message)
         return;
     }
 
-    const auto trackingId = static_cast<std::int64_t>(message[0].getInt32());
+    dockTrackedObject(static_cast<std::int64_t>(message[0].getInt32()));
+}
 
+void TrackingOscReceiver::setObjectRemovedCallback(
+    std::function<void(const std::string&)> callback)
+{
+    objectRemovedCallback_ = std::move(callback);
+}
+
+void TrackingOscReceiver::dockTrackedObject(const std::int64_t trackingId)
+{
     // Instead of removing the object from the scene entirely, mark
     // its associated module as docked again so that it returns to the
     // dock/toolbar area when the fiducial disappears from tracking.
     const auto& objects = scene_.objects();
     const auto it = objects.find(trackingId);
-    if (it == objects.end()) {
+    if (it == objects.end() || it->second.docked()) {
         return;
     }
 
@@ -196,6 +205,9 @@ void TrackingOscReceiver::handleRemoveMessage(const juce::OSCMessage& message)
         trackingId, obj.logical_id(), obj.x(), obj.y(),
         obj.angle_radians(), /*docked=*/true);
     scene_.UpsertObject(dockedInstance);
+    if (objectRemovedCallback_) {
+        objectRemovedCallback_(dockedInstance.logical_id());
+    }
 }
 
 void TrackingOscReceiver::handleTuioHelloMessage(
@@ -311,16 +323,7 @@ void TrackingOscReceiver::handleTuio2DobjMessage(
         // is treated as removed and we dock its associated module.
         for (const auto previousId : tuioAliveSessionIds_) {
             if (newAlive.find(previousId) == newAlive.end()) {
-                const auto& objects = scene_.objects();
-                const auto it = objects.find(previousId);
-                if (it != objects.end()) {
-                    const auto& obj = it->second;
-                    soundtable::ObjectInstance dockedInstance(
-                        static_cast<std::int64_t>(previousId),
-                        obj.logical_id(), obj.x(), obj.y(),
-                        obj.angle_radians(), /*docked=*/true);
-                    scene_.UpsertObject(dockedInstance);
-                }
+                dockTrackedObject(static_cast<std::int64_t>(previousId));
             }
         }
 

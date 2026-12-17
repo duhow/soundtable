@@ -17,7 +17,7 @@
 //          expressed in degrees in the range [0, 360] and is converted
 //          internally to radians for the Scene model.
 //   - /soundtable/remove  (int32 trackingId)
-//       => remove ObjectInstance from the Scene
+//       => return the tracked module to the dock
 //
 // This receiver also supports standard OSC bundles as used by
 // reacTIVision and TUIO Simulator. Incoming bundles are recursively
@@ -53,6 +53,8 @@ public:
     void setActivityCallback(
         std::function<void(ActivityKind kind)> onActivity);
 
+    void setObjectRemovedCallback(std::function<void(const std::string&)> callback);
+
 private:
     void oscMessageReceived(const juce::OSCMessage& message) override;
     void oscBundleReceived(const juce::OSCBundle& bundle) override;
@@ -62,6 +64,7 @@ private:
     void handleTuioHelloMessage(const juce::OSCMessage& message);
     void handleTuio2DobjMessage(const juce::OSCMessage& message);
     void handleTuio2DcurMessage(const juce::OSCMessage& message);
+    void dockTrackedObject(std::int64_t trackingId);
 
     void writeLog(const juce::String& text);
     void writeLog(const juce::OSCMessage& message, const juce::String& text);
@@ -84,4 +87,5 @@ private:
     std::function<void(std::int32_t)> tuioCursorUpCallback_;
 
     std::function<void(ActivityKind)> activityCallback_;
+    std::function<void(const std::string&)> objectRemovedCallback_;
 };

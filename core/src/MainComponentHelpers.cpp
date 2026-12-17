@@ -15,21 +15,6 @@ juce::Colour colourFromArgb(const std::uint32_t argb)
     return juce::Colour(static_cast<juce::uint32>(argb));
 }
 
-std::string makeConnectionKey(const soundtable::Connection& c)
-{
-    std::string key;
-    key.reserve(c.from_module_id.size() + c.from_port_name.size() +
-                c.to_module_id.size() + c.to_port_name.size() + 4U);
-    key.append(c.from_module_id)
-        .append(1U, ':')
-        .append(c.from_port_name)
-        .append(1U, '>')
-        .append(c.to_module_id)
-        .append(1U, ':')
-        .append(c.to_port_name);
-    return key;
-}
-
 std::string makeObjectPairKey(std::int64_t a, std::int64_t b)
 {
     if (a > b) {

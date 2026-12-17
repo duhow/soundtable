@@ -187,12 +187,13 @@ private:
     // frequency parameters.
     std::unordered_map<std::int64_t, float> lastObjectAngleDegrees_;
 
-    // Per-connection mute state, keyed by a stable connection id. All
-    // mute semantics (including the implicit route to the master) are
-    // expressed as connection mutes: center→module lines map to the
-    // auto-generated module→Output(-1) connection and module→module
-    // lines to their explicit `Connection` entries in the `Scene`.
+    // Automatic audio routes share a mute key per source output. Hardlinks
+    // and control links keep a mute key per connection.
     std::unordered_set<std::string> mutedConnections_;
+    [[nodiscard]] std::string connectionMuteKey(const soundtable::Connection& connection) const;
+    [[nodiscard]] bool isConnectionMuted(const soundtable::Connection& connection) const;
+    std::unordered_set<std::string> toggledSpatialHardlinks_;
+    std::unordered_set<std::string> removedSpatialModules_;
 
     // Pairs of objects that are currently colliding (touching) and have
     // already triggered a hardlink toggle while in contact. Used to
@@ -760,6 +761,7 @@ private:
         // gesture. This lets users click/hold on an already-muted
         // line to clear its mute without performing a cut gesture.
         bool unmute_on_release{false};
+        std::string mute_key;
     };
     std::optional<ConnectionHoldState> activeConnectionHold_;
 
