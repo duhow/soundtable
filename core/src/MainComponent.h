@@ -35,6 +35,7 @@ public:
     explicit MainComponent(AudioEngine& audioEngine,
                            juce::String initialSessionPath = {});
     ~MainComponent() override;
+    void autostartCameraTracker();
 
     void paint(juce::Graphics& g) override;
     void resized() override;

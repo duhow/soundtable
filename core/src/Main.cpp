@@ -25,12 +25,11 @@ public:
                 setIcon(iconImage);
             }
         }
-        setContentOwned(
-            new MainComponent(audioEngine,
-                               std::move(initialSessionPath)),
-            true);
+        auto* table = new MainComponent(audioEngine, std::move(initialSessionPath));
+        setContentOwned(table, true);
         centreWithSize(getWidth(), getHeight());
         setVisible(true);
+        table->autostartCameraTracker();
     }
 
     void closeButtonPressed() override

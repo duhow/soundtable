@@ -14,6 +14,7 @@ public:
     CameraPreferences();
     void reload();
     void resized() override;
+    static bool autostartEnabled();
 
     // Returns no arguments if the configured camera is unavailable.
     static std::optional<juce::StringArray> trackerArguments(juce::String& error);
@@ -44,6 +45,7 @@ private:
     juce::ToggleButton showViewer_{"Show camera preview window"};
     juce::ToggleButton flipHorizontal_{"Horizontal flip"};
     juce::ToggleButton flipVertical_{"Vertical flip"};
+    juce::ToggleButton autostart_{"Autostart tracker when opening app"};
     juce::TextButton save_{"Save preferences"};
 };
 

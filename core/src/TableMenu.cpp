@@ -257,7 +257,7 @@ void TableMenu::resized()
         return;
     }
 
-    panel_.setHeight(juce::jmin(page_ == Page::cameraPreferences ? 380 : 460, available.getHeight()));
+    panel_.setHeight(juce::jmin(page_ == Page::cameraPreferences ? 410 : 460, available.getHeight()));
     auto content = panel_.reduced(kPanelPadding);
     auto header = content.removeFromTop(38);
     back_.setBounds(header.removeFromRight(76).reduced(0, 3));

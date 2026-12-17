@@ -969,6 +969,15 @@ void MainComponent::initialiseTableMenu()
     };
 }
 
+void MainComponent::autostartCameraTracker()
+{
+#if JUCE_LINUX
+    if (soundtable::ui::CameraPreferences::autostartEnabled()) {
+        startCameraTracker();
+    }
+#endif
+}
+
 void MainComponent::toggleCameraTracker()
 {
     if (cameraTracker_) {

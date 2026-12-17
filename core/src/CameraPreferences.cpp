@@ -211,6 +211,7 @@ CameraPreferences::CameraPreferences()
     addAndMakeVisible(showViewer_);
     addAndMakeVisible(flipHorizontal_);
     addAndMakeVisible(flipVertical_);
+    addAndMakeVisible(autostart_);
     addAndMakeVisible(save_);
     addAndMakeVisible(status_);
     camera_.setTextWhenNothingSelected("Select a camera");
@@ -230,6 +231,8 @@ void CameraPreferences::reload()
                                    juce::dontSendNotification);
     flipVertical_.setToggleState(config && config->getBoolAttribute("flipVertical"),
                                  juce::dontSendNotification);
+    autostart_.setToggleState(config && config->getBoolAttribute("autostart"),
+                              juce::dontSendNotification);
     const auto savedDevice = config ? config->getStringAttribute("device") : juce::String();
     camera_.clear(juce::dontSendNotification);
     int selected = !devices_.empty() && savedDevice.isEmpty() ? 1 : 0;
@@ -355,9 +358,16 @@ void CameraPreferences::save()
     config->setAttribute("showViewer", showViewer_.getToggleState() ? 1 : 0);
     config->setAttribute("flipHorizontal", flipHorizontal_.getToggleState() ? 1 : 0);
     config->setAttribute("flipVertical", flipVertical_.getToggleState() ? 1 : 0);
+    config->setAttribute("autostart", autostart_.getToggleState() ? 1 : 0);
     const bool saved = file.getParentDirectory().createDirectory().wasOk() && settings->writeTo(file);
     status_.setText(saved ? "Saved. Applies the next time you open the tracker."
                           : "Could not save camera preferences.", juce::dontSendNotification);
+}
+
+bool CameraPreferences::autostartEnabled()
+{
+    const auto config = loadCameraSettings();
+    return config && config->getBoolAttribute("autostart");
 }
 
 std::optional<juce::StringArray> CameraPreferences::trackerArguments(juce::String& error)
@@ -402,6 +412,7 @@ void CameraPreferences::resized()
     showViewer_.setBounds(area.removeFromTop(30));
     flipHorizontal_.setBounds(area.removeFromTop(30));
     flipVertical_.setBounds(area.removeFromTop(30));
+    autostart_.setBounds(area.removeFromTop(30));
     area.removeFromTop(8);
     save_.setBounds(area.removeFromTop(34).withWidth(150));
     status_.setBounds(area.removeFromTop(32));
