@@ -280,6 +280,9 @@ public:
                                 int beats,
                                 std::string* outError);
 
+    // Clears a slot on the control thread without reindexing other slots.
+    void clearLoopSample(const std::string& moduleId, int slotIndex);
+
     // Stages control-thread parameters for a loop module:
     //   - `selectedIndex` selects which of the loaded slots [0,3] is
     //     currently audible.

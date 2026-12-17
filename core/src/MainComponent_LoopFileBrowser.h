@@ -59,6 +59,8 @@ public:
                                        float beats,
                                        std::string* error)>
                         loadSampleFn,
+                    std::function<void(const std::string& moduleId, int slotIndex)>
+                        clearSampleFn,
                     std::function<int(const std::string& moduleId,
                                        int slotIndex)>
                         queryBeatsFn);
@@ -99,6 +101,8 @@ private:
                        float beats,
                        std::string* error)>
         loadSampleFn_;
+    std::function<void(const std::string& moduleId, int slotIndex)>
+        clearSampleFn_;
     std::function<int(const std::string& moduleId, int slotIndex)>
         queryBeatsFn_;
 };

@@ -2086,6 +2086,24 @@ bool AudioEngine::loadLoopSampleFromFile(const std::string& moduleId,
     return true;
 }
 
+void AudioEngine::clearLoopSample(const std::string& moduleId, const int slotIndex)
+{
+    const auto it = loopModules_.find(moduleId);
+    if (it == loopModules_.end() || slotIndex < 0 ||
+        static_cast<std::size_t>(slotIndex) >= it->second.slots.size()) {
+        return;
+    }
+
+    auto& sample = it->second.slots[static_cast<std::size_t>(slotIndex)];
+    if (sample.buffer == nullptr) {
+        return;
+    }
+
+    sample = {};
+    loopChangesPending_ = true;
+    publishLoopChanges();
+}
+
 void AudioEngine::setLoopModuleParams(const std::string& moduleId,
                                       const int selectedIndex,
                                       const float linearGain,

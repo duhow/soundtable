@@ -16,16 +16,17 @@ LoopFileBrowser::LoopFileBrowser(
                        float beats,
                        std::string* error)>
                 loadSampleFn,
-        std::function<int(const std::string& moduleId, int slotIndex)>
-                queryBeatsFn)
+    std::function<void(const std::string& moduleId, int slotIndex)> clearSampleFn,
+    std::function<int(const std::string& moduleId, int slotIndex)> queryBeatsFn)
     : stateMap_(stateMap),
       listMap_(listMap),
       samplesRootDir_(std::move(samplesRootDir)),
       repaintCallback_(std::move(repaintCallback)),
       markLabelActive_(std::move(markLabelActive)),
       findLoopModule_(std::move(findLoopModule)),
-            loadSampleFn_(std::move(loadSampleFn)),
-            queryBeatsFn_(std::move(queryBeatsFn))
+      loadSampleFn_(std::move(loadSampleFn)),
+      clearSampleFn_(std::move(clearSampleFn)),
+      queryBeatsFn_(std::move(queryBeatsFn))
 {
 }
 
@@ -317,14 +318,10 @@ void LoopFileBrowser::handleSelectionChanged(const std::string& moduleId,
 
     switch (entry.kind) {
     case EntryKind::kClearSample: {
+        clearSampleFn_(moduleId, slotIndex);
         def.filename.clear();
+        def.beats = 0;
         state.selectedFile = juce::File();
-
-        // Clearing the sample leaves the engine slot empty; the audio
-        // callback will skip it as there is no decoded buffer.
-        std::string error;
-        juce::ignoreUnused(error);
-
         markLabelActive_(moduleId);
         repaintCallback_();
         break;

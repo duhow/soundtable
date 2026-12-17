@@ -650,6 +650,9 @@ MainComponent::MainComponent(AudioEngine& audioEngine,
                 moduleId, slotIndex, fullPath, beats, error);
         },
         [this](const std::string& moduleId, int slotIndex) {
+            audioEngine_.clearLoopSample(moduleId, slotIndex);
+        },
+        [this](const std::string& moduleId, int slotIndex) {
             return audioEngine_.getLoopSampleBeats(moduleId,
                                                    slotIndex);
         });
@@ -685,6 +688,8 @@ MainComponent::MainComponent(AudioEngine& audioEngine,
                 if (slotIndex >= 4) {
                     break;
                 }
+                // Empty saved slots still occupy a position in the player.
+                const int targetSlot = slotIndex++;
                 if (loopDef.filename.empty()) {
                     continue;
                 }
@@ -699,13 +704,12 @@ MainComponent::MainComponent(AudioEngine& audioEngine,
                         juce::String("[soundtable-core] Loop: sample not "
                                      "found: ") +
                         loopDef.filename);
-                    ++slotIndex;
                     continue;
                 }
 
                 std::string error;
                 const bool ok = audioEngine_.loadLoopSampleFromFile(
-                    loopModule->id(), slotIndex,
+                    loopModule->id(), targetSlot,
                     audioFile.getFullPathName().toStdString(),
                     loopDef.beats, &error);
                 if (!ok) {
@@ -715,8 +719,6 @@ MainComponent::MainComponent(AudioEngine& audioEngine,
                         audioFile.getFullPathName() + " (" +
                         juce::String(error) + ")");
                 }
-
-                ++slotIndex;
             }
         }
     };
