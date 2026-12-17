@@ -1158,6 +1158,11 @@ void InteractionSystem::handlePointerDown(const PointerEvent& event)
         const auto& moduleToObjectId = geometry.moduleToObjectId;
 
         for (const auto& conn : owner_.scene_.connections()) {
+            // Master connections are drawn and held as radials, including hardlinks.
+            if (conn.to_module_id == soundtable::MASTER_OUTPUT_ID) {
+                continue;
+            }
+
             const auto fromIdIt = moduleToObjectId.find(conn.from_module_id);
             const auto toIdIt = moduleToObjectId.find(conn.to_module_id);
             if (fromIdIt == moduleToObjectId.end() ||
@@ -1248,9 +1253,9 @@ void InteractionSystem::handlePointerDown(const PointerEvent& event)
             const auto cy = centrePos.y;
 
             if (isPointNearSegment(click, centre, {cx, cy}, maxDistanceSq)) {
-                // Calculate normalized position along the line (0=center, 1=object).
-                const juce::Point<float> p1 = centre;
-                const juce::Point<float> p2{cx, cy};
+                // Calculate normalized position along the line (0=object, 1=center).
+                const juce::Point<float> p1{cx, cy};
+                const juce::Point<float> p2 = centre;
                 const auto ab = p2 - p1;
                 const auto ap = click - p1;
                 const auto abLenSq = ab.x * ab.x + ab.y * ab.y;

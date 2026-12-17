@@ -25,15 +25,30 @@ constexpr float kWaveformAmplitudeScale = 15.0F;
 void paintSerialConnection(
     juce::Graphics& g, const AudioEngine& engine, const std::string& sourceId,
     const juce::Point<float> start, const juce::Point<float> end,
-    const bool muted, const auto& drawWaveform)
+    const bool muted, const std::optional<float> holdSplit, const auto& drawWaveform)
 {
-    const juce::Line<float> line(start, end);
-    if (muted) {
-        const float pattern[]{6.0F, 4.0F};
-        g.drawDashedLine(line, pattern, 2, 1.2F);
+    auto drawMutedSegment = [&g](juce::Point<float> from, juce::Point<float> to) {
+        if (from != to) {
+            const float pattern[]{6.0F, 4.0F};
+            g.drawDashedLine(juce::Line<float>(from, to), pattern, 2, 1.2F);
+        }
+    };
+
+    auto waveformEnd = end;
+    if (holdSplit) {
+        // The source tap remains live even though the held send is closed.
+        waveformEnd = start + (end - start) * *holdSplit;
+        drawMutedSegment(waveformEnd, end);
+    } else if (muted) {
+        drawMutedSegment(start, end);
         return;
     }
 
+    if (start == waveformEnd) {
+        return;
+    }
+
+    const juce::Line<float> line(start, waveformEnd);
     float samples[kWaveformPoints]{};
     float peak = 0.0F;
     if (engine.readSerialWaveform(sourceId, samples, kWaveformPoints)) {
@@ -47,7 +62,7 @@ void paintSerialConnection(
     }
     const float amplitude = kWaveformAmplitudeScale *
         juce::jlimit(0.10F, 1.0F, peak * 4.0F);
-    drawWaveform(start, end, amplitude, 1.2F, samples, kWaveformPoints,
+    drawWaveform(start, waveformEnd, amplitude, 1.2F, samples, kWaveformPoints,
                  1.0F / peak, juce::jmax(32, static_cast<int>(line.getLength() / 4.0F)),
                  false);
 }
@@ -669,7 +684,9 @@ void MainComponent::paint(juce::Graphics& g)
                     : hardlink ? juce::Colours::red.withAlpha(0.8F)
                                : juce::Colours::white.withAlpha(0.7F));
                 paintSerialConnection(g, audioEngine_, object.logical_id(),
-                    {cx, cy}, centre, !open || held || !delivers, drawWaveformOnLine);
+                    {cx, cy}, centre, !open || !delivers,
+                    held ? std::optional{activeConnectionHold_->split_point} : std::nullopt,
+                    drawWaveformOnLine);
                 continue;
             }
 
@@ -705,11 +722,10 @@ void MainComponent::paint(juce::Graphics& g)
             if (isBeingHeld) {
                 // Split rendering: waveform from object (module) to split point,
                 // then dashed from split point to center (output/master).
-                // Line goes from center (0.0) to object (1.0), so splitT is along that direction.
                 const float splitT = activeConnectionHold_->split_point;
                 const juce::Point<float> splitPoint{
-                    juce::jmap(splitT, 0.0F, 1.0F, centre.x, cx),
-                    juce::jmap(splitT, 0.0F, 1.0F, centre.y, cy)
+                    juce::jmap(splitT, 0.0F, 1.0F, cx, centre.x),
+                    juce::jmap(splitT, 0.0F, 1.0F, cy, centre.y)
                 };
 
                 bool drewWaveformSegment = false;
@@ -2075,7 +2091,10 @@ void MainComponent::paintModuleConnections(
                 : conn.is_hardlink ? juce::Colours::red.withAlpha(0.8F)
                                    : juce::Colours::white.withAlpha(0.7F));
             paintSerialConnection(g, audioEngine_, conn.from_module_id, p1, p2,
-                                  isMutedConnection || held || !delivers, drawWaveformOnLine);
+                                  isMutedConnection || !delivers,
+                                  held ? std::optional{activeConnectionHold_->split_point}
+                                       : std::nullopt,
+                                  drawWaveformOnLine);
             continue;
         }
 
