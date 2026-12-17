@@ -449,7 +449,7 @@ void InteractionSystem::handlePointerDown(const PointerEvent& event)
 
     owner_.repaintWithRateLimit();
 
-    owner_.draggedObjectId_ = 0;
+    owner_.draggedObjectId_.reset();
     owner_.sideControlObjectId_ = 0;
     owner_.sideControlKind_ = MainComponent::SideControlKind::kNone;
     owner_.modeControlObjectId_ = 0;
@@ -1035,7 +1035,7 @@ void InteractionSystem::handlePointerDown(const PointerEvent& event)
 
     // If no free object was picked, try selecting a docked module from the
     // right-hand dock strip so it can be dragged into the musical area.
-    if (owner_.draggedObjectId_ == 0) {
+    if (!owner_.draggedObjectId_) {
         std::vector<std::pair<std::int64_t, const soundtable::ObjectInstance*>>
             dockedObjects;
         dockedObjects.reserve(objects.size());
@@ -1112,7 +1112,7 @@ void InteractionSystem::handlePointerDown(const PointerEvent& event)
     // If no object was selected, check if the click is near a line
     // connecting an object to the centre to toggle that instrument's mute,
     // or near a connection between instruments to toggle the source's mute.
-    if (owner_.draggedObjectId_ == 0) {
+    if (!owner_.draggedObjectId_) {
         const auto centre = bounds.getCentre();
         const auto click = position;
         constexpr float maxDistance = 6.0F;
@@ -1286,7 +1286,7 @@ void InteractionSystem::handlePointerDown(const PointerEvent& event)
     // this gesture as a "cut" gesture. This enables the red cursor +
     // trail and line-cut logic during mouseDrag.
     if (!owner_.touchStartedInDock_ &&
-        owner_.draggedObjectId_ == 0 &&
+        !owner_.draggedObjectId_ &&
         owner_.sideControlObjectId_ == 0 &&
         owner_.sideControlKind_ == MainComponent::SideControlKind::kNone &&
         !owner_.isDraggingDockScroll_ &&
@@ -1464,7 +1464,7 @@ void InteractionSystem::handlePointerDrag(const PointerEvent& event)
         // holding a line for temporary mute.
         if (owner_.isCutModeActive_ &&
             owner_.touchTrail_.size() >= 2 &&
-            owner_.draggedObjectId_ == 0 &&
+            !owner_.draggedObjectId_ &&
             owner_.sideControlKind_ == MainComponent::SideControlKind::kNone &&
             !owner_.activeConnectionHold_.has_value()) {
             const auto centre = bounds.getCentre();
@@ -2210,9 +2210,9 @@ void InteractionSystem::handlePointerDrag(const PointerEvent& event)
     }
 
     // Dragging modules on the table or from the dock into the table.
-    if (owner_.draggedObjectId_ != 0) {
+    if (owner_.draggedObjectId_) {
         auto objects = owner_.scene_.objects();
-        const auto itObj = objects.find(owner_.draggedObjectId_);
+        const auto itObj = objects.find(*owner_.draggedObjectId_);
         if (itObj == objects.end()) {
             return;
         }
@@ -2768,7 +2768,7 @@ void InteractionSystem::handlePointerUp(const PointerEvent& event)
 
     owner_.repaint();
 
-    owner_.draggedObjectId_ = 0;
+    owner_.draggedObjectId_.reset();
     owner_.sideControlObjectId_ = 0;
     owner_.sideControlKind_ = MainComponent::SideControlKind::kNone;
     owner_.isDraggingDockScroll_ = false;

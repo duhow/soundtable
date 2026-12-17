@@ -13,6 +13,7 @@
 
 #include "MainComponent_TextScroll.h"
 #include "MainComponent_XYControl.h"
+#include "TableMenu.h"
 
 #include "InteractionSystem.h"
 
@@ -181,7 +182,7 @@ private:
     TrackingOscReceiver trackingOscReceiver_{scene_, 3333};
 
     // Tracking state for simple click-and-drag interaction.
-    std::int64_t draggedObjectId_{0};
+    std::optional<std::int64_t> draggedObjectId_;
 
     // Last known angle in degrees for each tracked object, used to
     // compute per-frame rotation deltas that modulate module
@@ -491,6 +492,17 @@ private:
     // that the UI does not exceed the target frame rate even when
     // multiple sources (timer, input handlers) trigger repaints.
     void repaintWithRateLimit();
+
+    void initialiseTableMenu();
+    void saveTable();
+    void dockAllObjects();
+    soundtable::ui::TableProject tableProject_;
+    juce::TextButton tableMenuButton_{juce::String::fromUTF8("\xe2\x89\xa1")};
+    soundtable::ui::TableMenu tableMenu_{tableProject_};
+    std::unique_ptr<juce::FileChooser> saveTableChooser_;
+    bool tuioMenuGesture_{false};
+    juce::Point<int> tuioMenuPosition_;
+    juce::Component::SafePointer<juce::Button> tuioMenuButton_;
 
     void invalidateDockBackground();
     void renderDockBackgroundIfNeeded(

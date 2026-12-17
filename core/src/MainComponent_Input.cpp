@@ -324,6 +324,13 @@ void MainComponent::handleTuioCursorDown(const float normX,
     const auto bounds = getLocalBounds().toFloat();
     juce::Point<float> position{bounds.getX() + normX * bounds.getWidth(),
                                 bounds.getY() + normY * bounds.getHeight()};
+    tuioMenuPosition_ = position.roundToInt();
+    tuioMenuGesture_ = tableMenu_.isVisible() ||
+                       tableMenuButton_.getBounds().contains(tuioMenuPosition_);
+    if (tuioMenuGesture_) {
+        tuioMenuButton_ = dynamic_cast<juce::Button*>(getComponentAt(tuioMenuPosition_));
+        return;
+    }
 
     juce::Logger::writeToLog(
         "[soundtable-core] TUIO cursor DOWN at px=" +
@@ -347,6 +354,13 @@ void MainComponent::handleTuioCursorMove(const float normX,
     const auto bounds = getLocalBounds().toFloat();
     juce::Point<float> position{bounds.getX() + normX * bounds.getWidth(),
                                 bounds.getY() + normY * bounds.getHeight()};
+    if (tuioMenuGesture_) {
+        tuioMenuPosition_ = position.roundToInt();
+        return;
+    }
+    if (tableMenu_.isVisible()) {
+        return;
+    }
 
     juce::Logger::writeToLog(
         "[soundtable-core] TUIO cursor MOVE at px=" +
@@ -366,6 +380,18 @@ void MainComponent::handleTuioCursorMove(const float normX,
 
 void MainComponent::handleTuioCursorUp()
 {
+    if (tuioMenuGesture_) {
+        tuioMenuGesture_ = false;
+        if (auto* button = tuioMenuButton_.getComponent();
+            button != nullptr && button->isEnabled() &&
+            getComponentAt(tuioMenuPosition_) == button) {
+            button->triggerClick();
+        } else if (tuioMenuButton_ == nullptr && tableMenu_.isVisible()) {
+            tableMenu_.dismissIfOutside(tableMenu_.getLocalPoint(this, tuioMenuPosition_));
+        }
+        tuioMenuButton_ = nullptr;
+        return;
+    }
     soundtable::ui::InteractionSystem::PointerEvent normalised{};
     normalised.position = lastPointerPosition_;
     normalised.isPrimary = true;
@@ -384,12 +410,12 @@ void MainComponent::applyControlDropMuteIfNeeded(
         return;
     }
 
-    if (draggedObjectId_ == 0) {
+    if (!draggedObjectId_) {
         return;
     }
 
     const auto& objects = scene_.objects();
-    const auto it = objects.find(draggedObjectId_);
+    const auto it = objects.find(*draggedObjectId_);
     if (it == objects.end()) {
         return;
     }

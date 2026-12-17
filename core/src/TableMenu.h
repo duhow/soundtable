@@ -1,0 +1,57 @@
+#pragma once
+
+#include <juce_gui_basics/juce_gui_basics.h>
+
+#include "TableProject.h"
+
+namespace soundtable::ui {
+
+class TableMenu final : public juce::Component {
+public:
+    explicit TableMenu(const TableProject& project);
+    void show();
+    void setStatus(const juce::String& text);
+    void dismissIfOutside(juce::Point<int> position);
+    void paint(juce::Graphics& graphics) override;
+    void resized() override;
+    void mouseDown(const juce::MouseEvent& event) override;
+    bool keyPressed(const juce::KeyPress& key) override;
+
+    std::function<void()> onClose;
+    std::function<void()> onSave;
+    std::function<void()> onRemoveObjects;
+
+private:
+    enum class Page { details, preview, performances, recordings };
+    struct Overview final : juce::Component {
+        void paint(juce::Graphics& graphics) override;
+
+        juce::Image artwork;
+        juce::Rectangle<int> artworkBounds;
+        juce::TextLayout metadata;
+        juce::Rectangle<float> metadataBounds;
+    };
+
+    void setPage(Page page);
+    void closeOrGoBack();
+    int layoutOverview(int width);
+
+    const TableProject& project_;
+    Page page_{Page::details};
+    juce::Rectangle<int> panel_;
+    juce::Rectangle<int> artworkBounds_;
+    juce::Label heading_;
+    juce::Label author_;
+    juce::Label status_;
+    Overview overview_;
+    juce::Viewport overviewViewport_;
+    juce::TextEditor list_;
+    juce::TextButton back_{"Back"};
+    juce::TextButton preview_{"Open table preview"};
+    juce::TextButton save_{"Save table"};
+    juce::TextButton performances_{"List performances"};
+    juce::TextButton recordings_{"Audio recordings"};
+    juce::TextButton remove_{"Remove all objects"};
+};
+
+}  // namespace soundtable::ui

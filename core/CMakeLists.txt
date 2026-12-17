@@ -131,6 +131,8 @@ target_sources(${PROJECT_NAME}
         src/MainComponent_XYControl.h
         src/MainComponentHelpers.cpp
         src/MainComponentHelpers.h
+        src/TableMenu.cpp
+        src/TableProject.cpp
         src/InteractionSystem.cpp
         src/InteractionSystem.h
         src/ResourceManager.cpp

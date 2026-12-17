@@ -249,6 +249,7 @@ MainComponent::MainComponent(AudioEngine& audioEngine,
 
         soundtable::ReactablePatchMetadata metadata;
         std::string error;
+        std::string rtpEntry;
 
         scene_ = soundtable::Scene{};
         audioGraphRevision_.reset();
@@ -264,13 +265,16 @@ MainComponent::MainComponent(AudioEngine& audioEngine,
             ok = LoadReactableSessionFromRtz(
                 patchFile.getFullPathName().toStdString(),
                 comReactableRoot.getFullPathName().toStdString(),
-                scene_, &metadata, &error);
+                scene_, &metadata, &error, &rtpEntry);
         } else {
             ok = LoadReactablePatchFromFile(
                 patchFile.getFullPathName().toStdString(), scene_,
                 &metadata, &error);
         }
         if (ok) {
+            const auto rtpFile = rtpEntry.empty() ? patchFile
+                : comReactableRoot.getChildFile("Sessions").getChildFile(juce::String(rtpEntry));
+            tableProject_.load(patchFile, rtpFile, rtpEntry, metadata);
             masterColour_ =
                 soundtable::ui::colourFromArgb(metadata.master_colour_argb);
             masterMuted_ = metadata.master_muted;
@@ -764,13 +768,14 @@ MainComponent::MainComponent(AudioEngine& audioEngine,
     // 3) If we still have no valid scene (e.g. running without
     //    assets), use the original minimal demo scene.
     if (!loaded) {
+        tableProject_.loadDemo();
         // Fallback: example scene with a couple of modules and an
         // explicit Output/master so that connection-level mute via
         // radials and AudioGraph-based routing behave consistently
         // with real Reactable patches.
-        auto osc1 = std::make_unique<soundtable::OscillatorModule>("osc1");
+        auto osc1 = std::make_unique<soundtable::OscillatorModule>("1");
         auto filter1 =
-            std::make_unique<soundtable::FilterModule>("filter1");
+            std::make_unique<soundtable::FilterModule>("2");
         auto output =
             std::make_unique<soundtable::OutputModule>(soundtable::MASTER_OUTPUT_ID);
 
@@ -781,15 +786,15 @@ MainComponent::MainComponent(AudioEngine& audioEngine,
         // Basic chain Osc -> Filter -> Output(master).
         {
             soundtable::Connection c1{
-                .from_module_id = "osc1",
+                .from_module_id = "1",
                 .from_port_name = "out",
-                .to_module_id = "filter1",
+                .to_module_id = "2",
                 .to_port_name = "in",
                 .is_hardlink = false};
             (void)scene_.AddConnection(c1);
 
             soundtable::Connection c2{
-                .from_module_id = "filter1",
+                .from_module_id = "2",
                 .from_port_name = "out",
                 .to_module_id = soundtable::MASTER_OUTPUT_ID,
                 .to_port_name = "in",
@@ -801,7 +806,7 @@ MainComponent::MainComponent(AudioEngine& audioEngine,
             // can be muted via line-cutting gestures, mirroring the
             // behaviour of patches loaded from .rtp.
             soundtable::Connection c3{
-                .from_module_id = "osc1",
+                .from_module_id = "1",
                 .from_port_name = "out",
                 .to_module_id = soundtable::MASTER_OUTPUT_ID,
                 .to_port_name = "in",
@@ -813,12 +818,13 @@ MainComponent::MainComponent(AudioEngine& audioEngine,
         // represented as an object with logical_id MASTER_OUTPUT_ID but remains
         // invisible in the UI (MainComponent_Paint filters it out).
         scene_.UpsertObject(
-            soundtable::ObjectInstance(1, "osc1", 0.3F, 0.5F, 0.0F));
+            soundtable::ObjectInstance(1, "1", 0.3F, 0.5F, 0.0F));
         scene_.UpsertObject(soundtable::ObjectInstance(
-            2, "filter1", 0.7F, 0.5F, 0.0F));
+            2, "2", 0.7F, 0.5F, 0.0F));
         scene_.UpsertObject(soundtable::ObjectInstance(
             -1, soundtable::MASTER_OUTPUT_ID, 0.5F, 0.1F, 0.0F));
     }
+    initialiseTableMenu();
 
     // After the scene has been populated, recompute the cached flag
     // that marks which objects lie inside the musical area so that
@@ -910,9 +916,79 @@ juce::Image MainComponent::getCachedAtlasIcon(const std::string& iconId,
 
 void MainComponent::resized()
 {
+    tableMenuButton_.setBounds(12, 12, 48, 40);
+    tableMenu_.setBounds(getLocalBounds());
     invalidateTableBackground();
     invalidateDockBackground();
     juce::Component::resized();
+}
+
+void MainComponent::initialiseTableMenu()
+{
+    tableMenuButton_.setTitle("Table menu");
+    addAndMakeVisible(tableMenuButton_);
+    addChildComponent(tableMenu_);
+    tableMenuButton_.setAlwaysOnTop(true);
+    tableMenuButton_.onClick = [this] {
+        if (tableMenu_.isVisible()) {
+            tableMenu_.onClose();
+        } else {
+            tableMenu_.show();
+        }
+    };
+    tableMenu_.onClose = [this] {
+        tableMenu_.setVisible(false);
+        tableMenuButton_.grabKeyboardFocus();
+    };
+    tableMenu_.onSave = [this] { saveTable(); };
+    tableMenu_.onRemoveObjects = [this] {
+        dockAllObjects();
+        tableMenu_.onClose();
+    };
+}
+
+void MainComponent::saveTable()
+{
+    const auto suggested = tableProject_.suggestedSaveFile();
+    saveTableChooser_ = std::make_unique<juce::FileChooser>(
+        "Save table", suggested, "*" + suggested.getFileExtension(),
+        false, false, this);
+    saveTableChooser_->launchAsync(
+        juce::FileBrowserComponent::saveMode |
+        juce::FileBrowserComponent::canSelectFiles |
+        juce::FileBrowserComponent::warnAboutOverwriting,
+        [safe = juce::Component::SafePointer<MainComponent>(this),
+         extension = suggested.getFileExtension()](const juce::FileChooser& chooser) {
+            if (safe == nullptr || chooser.getResult() == juce::File()) {
+                return;
+            }
+            const auto selected = chooser.getResult();
+            const auto destination = selected.withFileExtension(extension);
+            if (selected != destination && destination.exists()) {
+                safe->tableMenu_.setStatus("Choose the existing file by its full name to replace it.");
+                return;
+            }
+            const bool saved = safe->tableProject_.save(
+                destination, safe->scene_, safe->masterMuted_,
+                [safe](const soundtable::Connection& connection) {
+                    return safe->isConnectionMuted(connection);
+                });
+            safe->tableMenu_.setStatus(saved ? "Saved " + destination.getFileName()
+                                            : "Could not save the table.");
+        });
+}
+
+void MainComponent::dockAllObjects()
+{
+    for (const auto& [id, object] : scene_.objects()) {
+        if (object.logical_id() != soundtable::MASTER_OUTPUT_ID && scene_.DockObject(id)) {
+            soundtable::resetAutomaticConnectionMute(object.logical_id(), mutedConnections_);
+            removedSpatialModules_.insert(object.logical_id());
+        }
+    }
+    modulePanels_.clear();
+    dockScrollOffset_ = 0.0F;
+    repaint();
 }
 
 void MainComponent::markSampleplayInstrumentLabelActive(

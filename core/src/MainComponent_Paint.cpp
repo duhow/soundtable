@@ -1790,7 +1790,7 @@ void MainComponent::paint(juce::Graphics& g)
         // Hide cursor while dragging modules on the table. For
         // modules being dragged out from the dock, keep showing the
         // cursor only while the pointer remains inside the dock area.
-        if (draggedObjectId_ != 0) {
+        if (draggedObjectId_) {
             auto dockBounds = bounds;
             const float dockWidth = calculateDockWidth(dockBounds.getWidth());
             juce::Rectangle<float> dockArea =
