@@ -196,17 +196,12 @@ void TrackingOscReceiver::dockTrackedObject(const std::int64_t trackingId)
     // dock/toolbar area when the fiducial disappears from tracking.
     const auto& objects = scene_.objects();
     const auto it = objects.find(trackingId);
-    if (it == objects.end() || it->second.docked()) {
+    if (it == objects.end() || !scene_.DockObject(trackingId)) {
         return;
     }
 
-    const auto& obj = it->second;
-    soundtable::ObjectInstance dockedInstance(
-        trackingId, obj.logical_id(), obj.x(), obj.y(),
-        obj.angle_radians(), /*docked=*/true);
-    scene_.UpsertObject(dockedInstance);
     if (objectRemovedCallback_) {
-        objectRemovedCallback_(dockedInstance.logical_id());
+        objectRemovedCallback_(it->second.logical_id());
     }
 }
 

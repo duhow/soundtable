@@ -148,6 +148,7 @@ class AudioModule {
   void SetParameter(const std::string& name, float value);
   [[nodiscard]] float GetParameterOrDefault(const std::string& name,
                                             float default_value) const;
+  [[nodiscard]] const auto& parameters() const { return parameters_; }
 
   // Per-parameter default value, so UI code does not need to hard-code
   // fallback values for things like "freq" or "gain". Concrete
@@ -375,6 +376,7 @@ class Scene {
 
   // Tangible/virtual object management.
   void UpsertObject(const ObjectInstance& object);
+  [[nodiscard]] bool DockObject(std::int64_t tracking_id);
   void RemoveObject(std::int64_t tracking_id);
 
   using ModuleStore =

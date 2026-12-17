@@ -50,12 +50,14 @@ struct ReactablePatchMetadata;
 //
 // On success, returns true and leaves `scene` populated. On failure,
 // returns false and, when provided, fills `error_message` with a brief
-// description of the problem.
+// description of the problem. `rtp_entry_name`, when provided, receives
+// the selected archive member on success.
 [[nodiscard]] bool LoadReactableSessionFromRtz(
     const std::string& rtz_path,
     const std::string& com_reactable_root,
     Scene& scene,
     ReactablePatchMetadata* metadata,
-    std::string* error_message);
+    std::string* error_message,
+    std::string* rtp_entry_name = nullptr);
 
 }  // namespace soundtable

@@ -521,6 +521,18 @@ void Scene::UpsertObject(const ObjectInstance& object)
   ++geometryRevision_;
 }
 
+bool Scene::DockObject(const std::int64_t tracking_id)
+{
+  const auto it = objects_.find(tracking_id);
+  if (it == objects_.end() || it->second.docked()) {
+    return false;
+  }
+  const auto& object = it->second;
+  UpsertObject(ObjectInstance(tracking_id, object.logical_id(), object.x(),
+                              object.y(), object.angle_radians(), true));
+  return true;
+}
+
 void Scene::RemoveObject(const std::int64_t tracking_id)
 {
   if (objects_.erase(tracking_id) != 0U) {

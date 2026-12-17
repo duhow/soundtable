@@ -266,7 +266,8 @@ bool LoadReactableSessionFromRtz(const std::string& rtz_path,
                                  const std::string& com_reactable_root,
                                  Scene& scene,
                                  ReactablePatchMetadata* const metadata,
-                                 std::string* const error_message)
+                                 std::string* const error_message,
+                                 std::string* const rtp_entry_name)
 {
 #if !defined(SOUNDTABLE_HAVE_LIBZIP)
   if (error_message != nullptr) {
@@ -277,6 +278,7 @@ bool LoadReactableSessionFromRtz(const std::string& rtz_path,
   (void)com_reactable_root;
   (void)scene;
   (void)metadata;
+  (void)rtp_entry_name;
   return false;
 #else
   if (metadata != nullptr) {
@@ -622,6 +624,10 @@ bool LoadReactableSessionFromRtz(const std::string& rtz_path,
           "Failed to load .rtp from RTZ archive: " + loadError;
     }
     return false;
+  }
+
+  if (rtp_entry_name != nullptr) {
+    *rtp_entry_name = rtpEntryName;
   }
 
   if (error_message != nullptr) {

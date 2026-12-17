@@ -450,7 +450,7 @@ bool LoadReactablePatchFromString(const std::string& xml, Scene& scene,
   // Map from tangible numeric id -> module id string.
   std::unordered_map<int, std::string> tangible_to_module_id;
 
-  // Hardlinks declared inside tangible blocks (currently Delay tangibles).
+  // Hardlinks declared inside tangible blocks.
   // We keep them as a separate list so that we can attach additional
   // metadata such as per-connection mute flags without changing the
   // DelayModule API.
@@ -742,24 +742,6 @@ bool LoadReactablePatchFromString(const std::string& xml, Scene& scene,
         const auto env_tag = ExtractTagContent(xml, env_pos, &env_end);
         delay->mutable_envelope() = ParseEnvelope(env_tag);
       }
-      // Tangible-level hardlink(s). Each <hardlink> tag may optionally
-      // declare muted="1" to start that connection in a muted state
-      // from the perspective of the loaded Scene/UI.
-      std::size_t hl_pos = FindTag(xml, "hardlink", inner_start, inner_end);
-      while (hl_pos != std::string::npos) {
-        std::size_t hl_end = 0U;
-        const auto hl_tag = ExtractTagContent(xml, hl_pos, &hl_end);
-        const auto hl_attrs = ParseAttributes(hl_tag);
-        const int target_id = ParseInt(hl_attrs, "to", 0);
-        if (target_id != 0) {
-          delay->mutable_hardlink_targets().push_back(target_id);
-
-          const bool muted = ParseBool(hl_attrs, "muted", false);
-          pending_hardlinks.push_back(
-              PendingHardlink{module_id, target_id, muted});
-        }
-        hl_pos = FindTag(xml, "hardlink", hl_end, inner_end);
-      }
       module = std::move(delay);
     } else if (type == "Modulator") {
       auto mod = std::make_unique<ModulatorModule>(module_id);
@@ -1000,6 +982,24 @@ bool LoadReactablePatchFromString(const std::string& xml, Scene& scene,
     }
 
     if (module != nullptr) {
+      // Older exports use these on Delay; Soundtable can also create
+      // hardlinks from other modules with an audio output.
+      constexpr int kMissingTarget = std::numeric_limits<int>::min();
+      std::size_t hl_pos = FindTag(xml, "hardlink", inner_start, inner_end);
+      while (hl_pos != std::string::npos) {
+        std::size_t hl_end = 0U;
+        const auto hl_attrs = ParseAttributes(ExtractTagContent(xml, hl_pos, &hl_end));
+        const int target_id = ParseInt(hl_attrs, "to", kMissingTarget);
+        if (target_id != kMissingTarget) {
+          if (auto* delay = dynamic_cast<DelayModule*>(module.get())) {
+            delay->mutable_hardlink_targets().push_back(target_id);
+          }
+          pending_hardlinks.push_back(
+              PendingHardlink{module_id, target_id, ParseBool(hl_attrs, "muted", false)});
+        }
+        hl_pos = FindTag(xml, "hardlink", hl_end, inner_end);
+      }
+
       // If the tangible declares a colour attribute, use it to override
       // the module's visual colour so that the UI matches the original
       // Reactable patch (e.g. coloured loops, sample players, oscillators

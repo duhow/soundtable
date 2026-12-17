@@ -21,6 +21,16 @@ add_executable(soundtable-spatial-connection-tests spatial_connection_tests.cpp)
 target_link_libraries(soundtable-spatial-connection-tests PRIVATE soundtable-core-lib)
 add_test(NAME soundtable-spatial-connection-tests COMMAND soundtable-spatial-connection-tests)
 
+add_executable(soundtable-table-project-tests
+    table_project_tests.cpp
+    ../core/src/TableProject.cpp
+)
+target_link_libraries(soundtable-table-project-tests PRIVATE
+    soundtable-core-lib juce::juce_graphics
+)
+target_compile_definitions(soundtable-table-project-tests PRIVATE JUCE_USE_CURL=0)
+add_test(NAME soundtable-table-project-tests COMMAND soundtable-table-project-tests)
+
 # Tracker tests: validate that TrackerEngine can detect amoeba fiducials
 # (amoeba markers) and assign correct IDs based on the marker graphics.
 
