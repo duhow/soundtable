@@ -4,6 +4,7 @@
 #include <bit>
 #include <cmath>
 #include <limits>
+#include <optional>
 #include <utility>
 
 #include "core/AudioGraph.h"
@@ -747,6 +748,375 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
             }
         }
     };
+
+    struct RenderedLoopSample {
+        float leftWithGain;
+        // Keep the right-channel multiply in the destination's mix expression
+        // so it can still fuse with the addition in optimized builds.
+        float right;
+        float gain;
+    };
+
+    // Advance the selected slot even when muted and keep slot changes
+    // phase-locked to the transport.
+    const auto renderLoopInstance =
+        [&](RenderLoop& loop) -> std::optional<RenderedLoopSample> {
+            auto& instance = loop.playback;
+            const auto& config = loop.config;
+            const int slotIndex = config.params.selectedIndex;
+            const float loopGainTarget = config.params.gain;
+            const int wfIndex = config.params.visualWaveformIndex;
+
+            if (slotIndex < 0 ||
+                slotIndex >= static_cast<int>(
+                                 config.slots.size())) {
+                // Selected slot is out of range: expose
+                // silence in the visual voice so that the
+                // Loop radial and connection waveforms go
+                // flat when a slot without audio is
+                // selected.
+                if (serial == nullptr && wfIndex >= 0 &&
+                    wfIndex < kMaxLoopWaveforms) {
+                    const int loopVoiceId =
+                        kMaxVoices + wfIndex;
+                    const float zero = 0.0F;
+                    visualVoices_.writeSamples(loopVoiceId,
+                                               &zero, 1);
+                }
+                instance.lastSelectedIndexForPlayback = -1;
+                return std::nullopt;
+            }
+
+            const auto& slot = config.slots[static_cast<std::size_t>(
+                slotIndex)];
+            const auto& buffer = slot.buffer;
+            if (buffer == nullptr ||
+                buffer->numFrames <= 0 ||
+                buffer->sourceSampleRate <= 0.0) {
+                if (wfIndex >= 0 &&
+                    wfIndex < kMaxLoopWaveforms) {
+                    const int loopVoiceId =
+                        kMaxVoices + wfIndex;
+                    const float zero = 0.0F;
+                    visualVoices_.writeSamples(loopVoiceId,
+                                               &zero, 1);
+                }
+                instance.lastSelectedIndexForPlayback = -1;
+                return std::nullopt;
+            }
+
+            const double sr = sampleRate_ > 0.0 ? sampleRate_
+                                                 : 44100.0;
+            const double srcSr = buffer->sourceSampleRate;
+            const int totalFrames = buffer->numFrames;
+            if (sr <= 0.0 || srcSr <= 0.0 || totalFrames <= 0) {
+                instance.lastSelectedIndexForPlayback = -1;
+                return std::nullopt;
+            }
+
+            // Align playback position for the selected slot
+            // when it changes, using the continuous global
+            // beat position (integer beats + fractional
+            // phase) so that different samples behave as if
+            // they were all running in parallel.
+            if (slot.beats > 0 && totalFrames > 0 &&
+                instance.readPositions.size() ==
+                    config.slots.size() &&
+                instance.lastSelectedIndexForPlayback !=
+                    slotIndex) {
+                const unsigned int beatsPerLoop =
+                    static_cast<unsigned int>(slot.beats);
+                if (beatsPerLoop > 0U) {
+                    const double loopBeatsMod = std::fmod(
+                        loopBeats,
+                        static_cast<double>(beatsPerLoop));
+                    const double fracBeat =
+                        loopBeatsMod /
+                        static_cast<double>(beatsPerLoop);
+                    const double targetFrame =
+                        fracBeat *
+                        static_cast<double>(totalFrames);
+
+                    const double clampedFrame = juce::jlimit(
+                        0.0,
+                        static_cast<double>(
+                            std::max(totalFrames - 1, 0)),
+                        targetFrame);
+
+                    instance.readPositions[static_cast<
+                        std::size_t>(slotIndex)] =
+                        clampedFrame;
+                    instance.lastSelectedIndexForPlayback =
+                        slotIndex;
+                }
+            }
+
+            // Base step from source to device sample rate.
+            double step = srcSr / sr;
+
+            // Optional tempo sync when both BPM and beats
+            // metadata are valid. The mapping is intentionally
+            // simple and introduces pitch shift.
+            if (bpm > 0.0 && slot.beats > 0) {
+                const double loopSeconds =
+                    static_cast<double>(buffer->numFrames) /
+                    buffer->sourceSampleRate;
+                if (loopSeconds > 0.0) {
+                    const double desiredSeconds =
+                        (60.0 * static_cast<double>(slot.beats)) /
+                        bpm;
+                    if (desiredSeconds > 0.0) {
+                        const double rate =
+                            loopSeconds / desiredSeconds;
+                        step *= rate;
+                    }
+                }
+            }
+
+            double& pos = instance.readPositions[static_cast<
+                std::size_t>(slotIndex)];
+            if (pos < 0.0) {
+                pos = 0.0;
+            }
+
+            const double framePos = pos;
+            const int i0 = static_cast<int>(framePos);
+            const int i1 = (i0 + 1) % totalFrames;
+            const float frac = static_cast<float>(framePos -
+                                                  static_cast<
+                                                      double>(
+                                                      i0));
+
+            const std::size_t base0 =
+                static_cast<std::size_t>(i0) * 2U;
+            const std::size_t base1 =
+                static_cast<std::size_t>(i1) * 2U;
+            if (base1 + 1 >= buffer->interleavedData.size()) {
+                // Defensive: advance past a malformed buffer without emitting audio.
+                pos = std::fmod(pos + step, static_cast<double>(std::max(totalFrames, 1)));
+                return std::nullopt;
+            }
+
+            const float l0 =
+                buffer->interleavedData[base0 + 0];
+            const float r0 =
+                buffer->interleavedData[base0 + 1];
+            const float l1 =
+                buffer->interleavedData[base1 + 0];
+            const float r1 =
+                buffer->interleavedData[base1 + 1];
+
+            const float l = l0 + (l1 - l0) * frac;
+            const float r = r0 + (r1 - r0) * frac;
+
+            // Evaluate AR envelope for this Loop
+            // instance based on transitions of the
+            // target gain.
+            double envAmp = 1.0;
+            {
+                const double lastTarget =
+                    instance.prevTargetGain;
+                const double tgt = static_cast<double>(
+                    loopGainTarget);
+                const bool wasOn = lastTarget > 1.0e-4;
+                const bool isOn = tgt > 1.0e-4;
+
+                if (!wasOn && isOn) {
+                    instance.envPhase =
+                        EnvelopePhase::kAttack;
+                    instance.envTimeInPhase = 0.0;
+                    instance.envValue = 0.0;
+                } else if (wasOn && !isOn) {
+                    instance.envPhase =
+                        EnvelopePhase::kRelease;
+                    instance.envTimeInPhase = 0.0;
+                }
+
+                instance.prevTargetGain = tgt;
+
+                const double srLocal =
+                    sampleRate_ > 0.0 ? sampleRate_
+                                      : 44100.0;
+                const double dt =
+                    (srLocal > 0.0) ? (1.0 / srLocal)
+                                    : 0.0;
+
+                auto phase = instance.envPhase;
+                double value = instance.envValue;
+                double tInPhase =
+                    instance.envTimeInPhase;
+
+                const float attackMs = config.params.attackMs;
+                const float releaseMs = config.params.releaseMs;
+
+                const double attackSeconds =
+                    std::max(
+                        0.0,
+                        static_cast<double>(attackMs) /
+                            1000.0);
+                const double releaseSeconds =
+                    std::max(
+                        0.0,
+                        static_cast<double>(releaseMs) /
+                            1000.0);
+
+                switch (phase) {
+                    case EnvelopePhase::kIdle:
+                        value = 0.0;
+                        break;
+                    case EnvelopePhase::kAttack: {
+                        if (attackSeconds <= 0.0) {
+                            value = 1.0;
+                            phase = EnvelopePhase::kSustain;
+                            tInPhase = 0.0;
+                        } else {
+                            tInPhase += dt;
+                            const double norm =
+                                std::min(1.0,
+                                         tInPhase /
+                                             attackSeconds);
+                            value = norm;
+                            if (norm >= 1.0) {
+                                phase =
+                                    EnvelopePhase::kSustain;
+                                tInPhase = 0.0;
+                            }
+                        }
+                        break;
+                    }
+                    case EnvelopePhase::kDecay:
+                        // Reserved for future full ADSR
+                        // mapping.
+                        phase = EnvelopePhase::kSustain;
+                        value = 1.0;
+                        tInPhase = 0.0;
+                        break;
+                    case EnvelopePhase::kSustain:
+                        value = 1.0;
+                        break;
+                    case EnvelopePhase::kRelease: {
+                        if (releaseSeconds <= 0.0) {
+                            value = 0.0;
+                            phase = EnvelopePhase::kIdle;
+                            tInPhase = 0.0;
+                        } else {
+                            tInPhase += dt;
+                            const double norm =
+                                std::min(1.0,
+                                         tInPhase /
+                                             releaseSeconds);
+                            value = std::max(0.0,
+                                             1.0 - norm);
+                            if (norm >= 1.0) {
+                                phase =
+                                    EnvelopePhase::kIdle;
+                                tInPhase = 0.0;
+                            }
+                        }
+                        break;
+                    }
+                }
+
+                instance.envPhase = phase;
+                instance.envValue = value;
+                instance.envTimeInPhase = tInPhase;
+                envAmp = value;
+            }
+
+            const double tgt = static_cast<double>(
+                loopGainTarget);
+            const float finalGain =
+                juce::jlimit(0.0F, 1.0F,
+                             static_cast<float>(tgt *
+                                                envAmp));
+            const float monoDry = l;
+            const float monoWithGain = monoDry * finalGain;
+            if (wfIndex >= 0 &&
+                wfIndex < kMaxLoopWaveforms) {
+                const int loopVoiceId =
+                    kMaxVoices + wfIndex;
+                const float loopVisualSample =
+                    monoWithGain;
+                visualVoices_.writeSamples(loopVoiceId,
+                                            &loopVisualSample,
+                                            1);
+            }
+
+            pos += step;
+            if (pos >= static_cast<double>(totalFrames)) {
+                pos = std::fmod(pos,
+                                static_cast<double>(
+                                    std::max(
+                                        totalFrames,
+                                        1)));
+            }
+
+            if (finalGain > 0.0F) {
+                return RenderedLoopSample{monoWithGain, r, finalGain};
+            }
+            return std::nullopt;
+        };
+
+    const auto applyGlobalFxBus = [&](float& leftOut, float& rightOut,
+                                      bool delayHadSourceInputThisSample,
+                                      bool reverbHadSourceInputThisSample) {
+        // Feed both effects from the same mix, not from each other's output.
+        const float globalFxInputL = leftOut;
+        const float globalFxInputR = rightOut;
+
+        if (delayApplyGlobal) {
+            float delayL = globalFxInputL;
+            float delayR = globalFxInputR;
+            processDelayBusSample(delayL, delayR);
+            if (delayBusActive) {
+                delayHadSourceInputThisSample = true;
+            }
+            leftOut += delayL;
+            rightOut += delayR;
+        }
+
+        if (reverbApplyGlobal) {
+            float reverbL = globalFxInputL;
+            float reverbR = globalFxInputR;
+            processReverbBusSample(reverbL, reverbR);
+            if (reverbBusActive) {
+                reverbHadSourceInputThisSample = true;
+            }
+            leftOut += reverbL;
+            rightOut += reverbR;
+        }
+
+        if (!delayHadSourceInputThisSample && delayBusActive &&
+            delayTailSamples > 0) {
+            float tailL = 0.0F;
+            float tailR = 0.0F;
+            processDelayBusSample(tailL, tailR);
+            leftOut += tailL;
+            rightOut += tailR;
+        }
+
+        if (!reverbHadSourceInputThisSample && reverbBusActive &&
+            reverbTailSamples > 0) {
+            float tailL = 0.0F;
+            float tailR = 0.0F;
+            processReverbBusSample(tailL, tailR);
+            leftOut += tailL;
+            rightOut += tailR;
+        }
+
+        if (delayHadSourceInputThisSample) {
+            delayTailSamples = kDelayTailHoldSamples;
+        } else if (delayTailSamples > 0) {
+            --delayTailSamples;
+        }
+
+        if (reverbHadSourceInputThisSample) {
+            reverbTailSamples = kDelayTailHoldSamples;
+        } else if (reverbTailSamples > 0) {
+            --reverbTailSamples;
+        }
+    };
+
     for (int sample = 0; sample < numSamples; ++sample) {
         if (serial != nullptr) {
             serialVoiceSamples.fill(0.0F);
@@ -810,6 +1180,8 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
         sampleplayRight_[spIdx] = filteredSampleplayR;
 
         // Mix oscillator voices (if any).
+        float leftOut;
+        float rightOut;
         if (voiceCount > 0 || serial != nullptr) {
             for (int v = 0; v < voiceCount; ++v) {
                 const auto& sequenced =
@@ -1294,489 +1666,10 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                 }
             }
 
-            float leftOut = (sampleplayMixToMaster ? filteredSampleplayL : 0.0F) +
-                            oscMixedLeft +
-                            sampleplayDelayWetL +
-                            sampleplayReverbWetL;
-            float rightOut = (sampleplayMixToMaster ? filteredSampleplayR : 0.0F) +
-                             oscMixedRight +
-                             sampleplayDelayWetR +
-                             sampleplayReverbWetR;
-            float loopMixedL = 0.0F;
-            float loopMixedR = 0.0F;
-            float loopDelaySumL = 0.0F;
-            float loopDelaySumR = 0.0F;
-            float loopReverbSumL = 0.0F;
-            float loopReverbSumR = 0.0F;
-
-            // Mix Loop modules: sum the currently selected slot for
-            // each instance. The selected slot advances regardless of
-            // gain, so muting does not pause the loop. When the slot
-            // changes, its playback position is realigned from the
-            // global loop beat counter so that switching samples keeps
-            // them phase-locked to the transport. The per-instance
-            // gain is further shaped by a simple AR envelope derived
-            // from the Reactable Envelope (attack/release times).
-            if (loopSnapshot && !loopSnapshot->empty()) {
-                for (auto& pair : *loopSnapshot) {
-                    const std::string& loopModuleId = pair.first;
-                    auto& instance = pair.second.playback;
-                    const auto& config = pair.second.config;
-                    const int slotIndex = config.params.selectedIndex;
-                    const float loopGainTarget = config.params.gain;
-                    const bool matchesDelayLoop =
-                        loopMatchesDelay(loopModuleId);
-                    const bool matchesReverbLoop =
-                        loopMatchesReverb(loopModuleId);
-
-                    const int wfIndex = config.params.visualWaveformIndex;
-
-                    if (slotIndex < 0 ||
-                        slotIndex >= static_cast<int>(
-                                         config.slots.size())) {
-                        // Selected slot is out of range: expose
-                        // silence in the visual voice so that the
-                        // Loop radial and connection waveforms go
-                        // flat when a slot without audio is
-                        // selected.
-                        if (serial == nullptr && wfIndex >= 0 &&
-                            wfIndex < kMaxLoopWaveforms) {
-                            const int loopVoiceId =
-                                kMaxVoices + wfIndex;
-                            const float zero = 0.0F;
-                            visualVoices_.writeSamples(loopVoiceId,
-                                                       &zero, 1);
-                        }
-                        instance.lastSelectedIndexForPlayback = -1;
-                        continue;
-                    }
-
-                    const auto& slot = config.slots[static_cast<std::size_t>(
-                        slotIndex)];
-                    const auto& buffer = slot.buffer;
-                    if (buffer == nullptr ||
-                        buffer->numFrames <= 0 ||
-                        buffer->sourceSampleRate <= 0.0) {
-                        if (wfIndex >= 0 &&
-                            wfIndex < kMaxLoopWaveforms) {
-                            const int loopVoiceId =
-                                kMaxVoices + wfIndex;
-                            const float zero = 0.0F;
-                            visualVoices_.writeSamples(loopVoiceId,
-                                                       &zero, 1);
-                        }
-                        instance.lastSelectedIndexForPlayback = -1;
-                        continue;
-                    }
-
-                    const double sr = sampleRate_ > 0.0 ? sampleRate_
-                                                         : 44100.0;
-                    const double srcSr = buffer->sourceSampleRate;
-                    const int totalFrames = buffer->numFrames;
-                    if (sr <= 0.0 || srcSr <= 0.0 || totalFrames <= 0) {
-                        instance.lastSelectedIndexForPlayback = -1;
-                        continue;
-                    }
-
-                    // Align playback position for the selected slot
-                    // when it changes, using the continuous global
-                    // beat position (integer beats + fractional
-                    // phase) so that different samples behave as if
-                    // they were all running in parallel.
-                    if (slot.beats > 0 && totalFrames > 0 &&
-                        instance.readPositions.size() ==
-                            config.slots.size() &&
-                        instance.lastSelectedIndexForPlayback !=
-                            slotIndex) {
-                        const unsigned int beatsPerLoop =
-                            static_cast<unsigned int>(slot.beats);
-                        if (beatsPerLoop > 0U) {
-                            const double loopBeatsMod = std::fmod(
-                                loopBeats,
-                                static_cast<double>(beatsPerLoop));
-                            const double fracBeat =
-                                loopBeatsMod /
-                                static_cast<double>(beatsPerLoop);
-                            const double targetFrame =
-                                fracBeat *
-                                static_cast<double>(totalFrames);
-
-                            const double clampedFrame = juce::jlimit(
-                                0.0,
-                                static_cast<double>(
-                                    std::max(totalFrames - 1, 0)),
-                                targetFrame);
-
-                            instance.readPositions[static_cast<
-                                std::size_t>(slotIndex)] =
-                                clampedFrame;
-                            instance.lastSelectedIndexForPlayback =
-                                slotIndex;
-                        }
-                    }
-
-                    // Base step from source to device sample rate.
-                    double step = srcSr / sr;
-
-                    // Optional tempo sync when both BPM and beats
-                    // metadata are valid. The mapping is intentionally
-                    // simple and introduces pitch shift.
-                    if (bpm > 0.0 && slot.beats > 0) {
-                        const double loopSeconds =
-                            static_cast<double>(buffer->numFrames) /
-                            buffer->sourceSampleRate;
-                        if (loopSeconds > 0.0) {
-                            const double desiredSeconds =
-                                (60.0 * static_cast<double>(slot.beats)) /
-                                bpm;
-                            if (desiredSeconds > 0.0) {
-                                const double rate =
-                                    loopSeconds / desiredSeconds;
-                                step *= rate;
-                            }
-                        }
-                    }
-
-                    double& pos = instance.readPositions[static_cast<
-                        std::size_t>(slotIndex)];
-                    if (pos < 0.0) {
-                        pos = 0.0;
-                    }
-
-                    const double framePos = pos;
-                    const int i0 = static_cast<int>(framePos);
-                    const int i1 = (i0 + 1) % totalFrames;
-                    const float frac = static_cast<float>(framePos -
-                                                          static_cast<
-                                                              double>(
-                                                              i0));
-
-                    const std::size_t base0 =
-                        static_cast<std::size_t>(i0) * 2U;
-                    const std::size_t base1 =
-                        static_cast<std::size_t>(i1) * 2U;
-                    if (base1 + 1 >=
-                        buffer->interleavedData.size()) {
-                        // Defensive: malformed buffer.
-                        pos = std::fmod(pos + step,
-                                        static_cast<double>(
-                                            std::max(totalFrames, 1)));
-                    } else {
-                        const float l0 =
-                            buffer->interleavedData[base0 + 0];
-                        const float r0 =
-                            buffer->interleavedData[base0 + 1];
-                        const float l1 =
-                            buffer->interleavedData[base1 + 0];
-                        const float r1 =
-                            buffer->interleavedData[base1 + 1];
-
-                        const float l = l0 + (l1 - l0) * frac;
-                        const float r = r0 + (r1 - r0) * frac;
-
-                        // Evaluate AR envelope for this Loop
-                        // instance based on transitions of the
-                        // target gain.
-                        double envAmp = 1.0;
-                        {
-                            const double lastTarget =
-                                instance.prevTargetGain;
-                            const double tgt = static_cast<double>(
-                                loopGainTarget);
-                            const bool wasOn = lastTarget > 1.0e-4;
-                            const bool isOn = tgt > 1.0e-4;
-
-                            if (!wasOn && isOn) {
-                                instance.envPhase =
-                                    EnvelopePhase::kAttack;
-                                instance.envTimeInPhase = 0.0;
-                                instance.envValue = 0.0;
-                            } else if (wasOn && !isOn) {
-                                instance.envPhase =
-                                    EnvelopePhase::kRelease;
-                                instance.envTimeInPhase = 0.0;
-                            }
-
-                            instance.prevTargetGain = tgt;
-
-                            const double srLocal =
-                                sampleRate_ > 0.0 ? sampleRate_
-                                                  : 44100.0;
-                            const double dt =
-                                (srLocal > 0.0) ? (1.0 / srLocal)
-                                                : 0.0;
-
-                            auto phase = instance.envPhase;
-                            double value = instance.envValue;
-                            double tInPhase =
-                                instance.envTimeInPhase;
-
-                            const float attackMs = config.params.attackMs;
-                            const float releaseMs = config.params.releaseMs;
-
-                            const double attackSeconds =
-                                std::max(
-                                    0.0,
-                                    static_cast<double>(attackMs) /
-                                        1000.0);
-                            const double releaseSeconds =
-                                std::max(
-                                    0.0,
-                                    static_cast<double>(releaseMs) /
-                                        1000.0);
-
-                            switch (phase) {
-                                case EnvelopePhase::kIdle:
-                                    value = 0.0;
-                                    break;
-                                case EnvelopePhase::kAttack: {
-                                    if (attackSeconds <= 0.0) {
-                                        value = 1.0;
-                                        phase = EnvelopePhase::kSustain;
-                                        tInPhase = 0.0;
-                                    } else {
-                                        tInPhase += dt;
-                                        const double norm =
-                                            std::min(1.0,
-                                                     tInPhase /
-                                                         attackSeconds);
-                                        value = norm;
-                                        if (norm >= 1.0) {
-                                            phase =
-                                                EnvelopePhase::kSustain;
-                                            tInPhase = 0.0;
-                                        }
-                                    }
-                                    break;
-                                }
-                                case EnvelopePhase::kDecay:
-                                    // Reserved for future full ADSR
-                                    // mapping.
-                                    phase = EnvelopePhase::kSustain;
-                                    value = 1.0;
-                                    tInPhase = 0.0;
-                                    break;
-                                case EnvelopePhase::kSustain:
-                                    value = 1.0;
-                                    break;
-                                case EnvelopePhase::kRelease: {
-                                    if (releaseSeconds <= 0.0) {
-                                        value = 0.0;
-                                        phase = EnvelopePhase::kIdle;
-                                        tInPhase = 0.0;
-                                    } else {
-                                        tInPhase += dt;
-                                        const double norm =
-                                            std::min(1.0,
-                                                     tInPhase /
-                                                         releaseSeconds);
-                                        value = std::max(0.0,
-                                                         1.0 - norm);
-                                        if (norm >= 1.0) {
-                                            phase =
-                                                EnvelopePhase::kIdle;
-                                            tInPhase = 0.0;
-                                        }
-                                    }
-                                    break;
-                                }
-                            }
-
-                            instance.envPhase = phase;
-                            instance.envValue = value;
-                            instance.envTimeInPhase = tInPhase;
-                            envAmp = value;
-                        }
-
-                        const double tgt = static_cast<double>(
-                            loopGainTarget);
-                        const float finalGain =
-                            juce::jlimit(0.0F, 1.0F,
-                                         static_cast<float>(tgt *
-                                                            envAmp));
-                        const float monoDry = l;
-                        const float monoWithGain = monoDry * finalGain;
-                        if (wfIndex >= 0 &&
-                            wfIndex < kMaxLoopWaveforms) {
-                            const int loopVoiceId =
-                                kMaxVoices + wfIndex;
-                            const float loopVisualSample =
-                                monoWithGain;
-                            visualVoices_.writeSamples(loopVoiceId,
-                                                        &loopVisualSample,
-                                                        1);
-                        }
-
-                        if (finalGain > 0.0F) {
-                            if (serial != nullptr) {
-                                const auto source = serial->indices.find(loopModuleId);
-                                if (source != serial->indices.end()) {
-                                    serialSourceSamples[source->second] += {monoWithGain, r * finalGain};
-                                }
-                            } else if (config.params.routeThroughFilter) {
-                                loopMixedL += monoWithGain;
-                                loopMixedR += r * finalGain;
-                            } else if (config.params.mixToMaster) {
-                                leftOut += monoWithGain;
-                                rightOut += r * finalGain;
-                            }
-
-                            if (matchesDelayLoop && delayBusActive) {
-                                loopDelaySumL += monoWithGain;
-                                loopDelaySumR += r * finalGain;
-                            }
-
-                            if (matchesReverbLoop && reverbBusActive) {
-                                loopReverbSumL += monoWithGain;
-                                loopReverbSumR += r * finalGain;
-                            }
-                        }
-
-                        pos += step;
-                        if (pos >= static_cast<double>(totalFrames)) {
-                            pos = std::fmod(pos,
-                                            static_cast<double>(
-                                                std::max(
-                                                    totalFrames,
-                                                    1)));
-                        }
-                    }
-                }
-            }
-
-            if (serial != nullptr) {
-                writeSerialFrame(sample);
-                continue;
-            }
-
-            // Optionally run the summed Loop output through the
-            // Loop bus filter so that Loop → Filter connections in
-            // the Scene can shape loop audio without affecting other
-            // paths.
-            float loopFilteredL = loopMixedL;
-            float loopFilteredR = loopMixedR;
-            if (loopFilterOn) {
-                loopFilteredL =
-                    loopBus.filterL.processSample(0, loopFilteredL);
-                loopFilteredR =
-                    loopBus.filterR.processSample(0, loopFilteredR);
-            }
-
-            // Expose the post-filter Loop bus output as a dedicated
-            // visual voice. This represents the signal leaving the
-            // Loop → Filter chain and will be used by FX/module
-            // visuals where Loop audio is upstream.
-            visualVoices_.writeSamples(kVisualVoiceIdLoopBus,
-                                       &loopFilteredL, 1);
-
-            if (filteredLoopsMixToMaster) {
-                leftOut += loopFilteredL;
-                rightOut += loopFilteredR;
-            }
-            if (delayTargetsFilteredLoop) {
-                loopDelaySumL += loopFilteredL;
-                loopDelaySumR += loopFilteredR;
-            }
-            if (reverbTargetsFilteredLoop) {
-                loopReverbSumL += loopFilteredL;
-                loopReverbSumR += loopFilteredR;
-            }
-
-            if (delayTargetsLoop &&
-                (loopDelaySumL != 0.0F || loopDelaySumR != 0.0F)) {
-                float delayL = loopDelaySumL;
-                float delayR = loopDelaySumR;
-                processDelayBusSample(delayL, delayR);
-                if (delayBusActive) {
-                    delayHadSourceInputThisSample = true;
-                }
-                leftOut += delayL;
-                rightOut += delayR;
-            }
-
-            if (reverbTargetsLoop &&
-                (loopReverbSumL != 0.0F || loopReverbSumR != 0.0F)) {
-                float reverbL = loopReverbSumL;
-                float reverbR = loopReverbSumR;
-                processReverbBusSample(reverbL, reverbR);
-                if (reverbBusActive) {
-                    reverbHadSourceInputThisSample = true;
-                }
-                leftOut += reverbL;
-                rightOut += reverbR;
-            }
-
-            const float globalFxInputL = leftOut;
-            const float globalFxInputR = rightOut;
-
-            if (delayApplyGlobal) {
-                float delayL = globalFxInputL;
-                float delayR = globalFxInputR;
-                processDelayBusSample(delayL, delayR);
-                if (delayBusActive) {
-                    delayHadSourceInputThisSample = true;
-                }
-                leftOut += delayL;
-                rightOut += delayR;
-            }
-
-            if (reverbApplyGlobal) {
-                float reverbL = globalFxInputL;
-                float reverbR = globalFxInputR;
-                processReverbBusSample(reverbL, reverbR);
-                if (reverbBusActive) {
-                    reverbHadSourceInputThisSample = true;
-                }
-                leftOut += reverbL;
-                rightOut += reverbR;
-            }
-
-            if (!delayHadSourceInputThisSample && delayBusActive &&
-                delayTailSamples > 0) {
-                float tailL = 0.0F;
-                float tailR = 0.0F;
-                processDelayBusSample(tailL, tailR);
-                leftOut += tailL;
-                rightOut += tailR;
-            }
-
-            if (!reverbHadSourceInputThisSample && reverbBusActive &&
-                reverbTailSamples > 0) {
-                float tailL = 0.0F;
-                float tailR = 0.0F;
-                processReverbBusSample(tailL, tailR);
-                leftOut += tailL;
-                rightOut += tailR;
-            }
-
-            if (delayHadSourceInputThisSample) {
-                delayTailSamples = kDelayTailHoldSamples;
-            } else if (delayTailSamples > 0) {
-                --delayTailSamples;
-            }
-
-            if (reverbHadSourceInputThisSample) {
-                reverbTailSamples = kDelayTailHoldSamples;
-            } else if (reverbTailSamples > 0) {
-                --reverbTailSamples;
-            }
-
-            leftOut = juce::jlimit(-0.9F, 0.9F, leftOut);
-            rightOut = juce::jlimit(-0.9F, 0.9F, rightOut);
-
-            for (int channel = 0; channel < numOutputChannels; ++channel) {
-                if (auto* buffer = outputChannelData[channel]) {
-                    if (channel == 0) {
-                        buffer[sample] = leftOut;
-                    } else if (channel == 1) {
-                        buffer[sample] = rightOut;
-                    } else {
-                        // Duplicate left channel into any extra
-                        // outputs.
-                        buffer[sample] = leftOut;
-                    }
-                }
-            }
+            leftOut = (sampleplayMixToMaster ? filteredSampleplayL : 0.0F) +
+                      oscMixedLeft + sampleplayDelayWetL + sampleplayReverbWetL;
+            rightOut = (sampleplayMixToMaster ? filteredSampleplayR : 0.0F) +
+                       oscMixedRight + sampleplayDelayWetR + sampleplayReverbWetR;
         } else {
             // No oscillator voices are active. Still propagate
             // Sampleplay (SoundFont) audio and keep its waveform
@@ -1810,18 +1703,10 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                 }
             }
 
-            float leftOut = (sampleplayMixToMaster ? sampleplayDryL : 0.0F) +
-                            sampleplayDelayWetL +
-                            sampleplayReverbWetL;
-            float rightOut = (sampleplayMixToMaster ? sampleplayDryR : 0.0F) +
-                             sampleplayDelayWetR +
-                             sampleplayReverbWetR;
-            float loopMixedL = 0.0F;
-            float loopMixedR = 0.0F;
-            float loopDelaySumL = 0.0F;
-            float loopDelaySumR = 0.0F;
-            float loopReverbSumL = 0.0F;
-            float loopReverbSumR = 0.0F;
+            leftOut = (sampleplayMixToMaster ? sampleplayDryL : 0.0F) +
+                      sampleplayDelayWetL + sampleplayReverbWetL;
+            rightOut = (sampleplayMixToMaster ? sampleplayDryR : 0.0F) +
+                       sampleplayDelayWetR + sampleplayReverbWetR;
             const float sampleplayMonoRaw = rawSampleplayL;
 
             // Mirror the global Sampleplay mono path into the
@@ -1830,450 +1715,124 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
             // a consistent waveform history in the Voices container.
             visualVoices_.writeSamples(kVisualVoiceIdSampleplayRaw,
                                        &sampleplayMonoRaw, 1);
+        }
 
-            // Mix Loop modules even when there are no oscillator
-            // voices so that scenes consisting only of LoopModule
-            // still render correctly. As in the oscillator branch,
-            // align the selected slot's playback position from the
-            // global loop beat counter when switching samples so that
-            // different loops remain phase-locked to the transport.
-            if (loopSnapshot && !loopSnapshot->empty()) {
-                for (auto& pair : *loopSnapshot) {
-                    const std::string& loopModuleId = pair.first;
-                    auto& instance = pair.second.playback;
-                    const auto& config = pair.second.config;
-                    const int slotIndex = config.params.selectedIndex;
-                    const float loopGainTarget = config.params.gain;
-                    const bool matchesDelayLoop =
-                        loopMatchesDelay(loopModuleId);
-                    const bool matchesReverbLoop =
-                        loopMatchesReverb(loopModuleId);
+        float loopMixedL = 0.0F;
+        float loopMixedR = 0.0F;
+        float loopDelaySumL = 0.0F;
+        float loopDelaySumR = 0.0F;
+        float loopReverbSumL = 0.0F;
+        float loopReverbSumR = 0.0F;
+        if (loopSnapshot != nullptr) {
+            for (auto& [loopModuleId, loop] : *loopSnapshot) {
+                const auto rendered = renderLoopInstance(loop);
+                if (!rendered) {
+                    continue;
+                }
 
-                    const int wfIndex = config.params.visualWaveformIndex;
-
-                    if (slotIndex < 0 ||
-                        slotIndex >= static_cast<int>(
-                                         config.slots.size())) {
-                        // Selected slot is out of range: keep the
-                        // per-module Loop visual voice updated with
-                        // silence so that the radial/connection
-                        // waveforms become flat when there is no
-                        // audio for this module.
-                        if (wfIndex >= 0 &&
-                            wfIndex < kMaxLoopWaveforms) {
-                            const int loopVoiceId =
-                                kMaxVoices + wfIndex;
-                            const float zero = 0.0F;
-                            visualVoices_.writeSamples(loopVoiceId,
-                                                       &zero, 1);
-                        }
-                        instance.lastSelectedIndexForPlayback = -1;
-                        continue;
+                if (serial != nullptr) {
+                    const auto source = serial->indices.find(loopModuleId);
+                    if (source != serial->indices.end()) {
+                        serialSourceSamples[source->second] += {
+                            rendered->leftWithGain, rendered->right * rendered->gain};
                     }
+                } else if (loop.config.params.routeThroughFilter) {
+                    loopMixedL += rendered->leftWithGain;
+                    loopMixedR += rendered->right * rendered->gain;
+                } else if (loop.config.params.mixToMaster) {
+                    leftOut += rendered->leftWithGain;
+                    rightOut += rendered->right * rendered->gain;
+                }
 
-                    const auto& slot = config.slots[static_cast<std::size_t>(
-                        slotIndex)];
-                    const auto& buffer = slot.buffer;
-                    if (buffer == nullptr ||
-                        buffer->numFrames <= 0 ||
-                        buffer->sourceSampleRate <= 0.0) {
-                        if (wfIndex >= 0 &&
-                            wfIndex < kMaxLoopWaveforms) {
-                            const int loopVoiceId =
-                                kMaxVoices + wfIndex;
-                            const float zero = 0.0F;
-                            visualVoices_.writeSamples(loopVoiceId,
-                                                       &zero, 1);
-                        }
-                        instance.lastSelectedIndexForPlayback = -1;
-                        continue;
-                    }
-
-                    const double sr = sampleRate_ > 0.0 ? sampleRate_
-                                                         : 44100.0;
-                    const double srcSr = buffer->sourceSampleRate;
-                    const int totalFrames = buffer->numFrames;
-                    if (sr <= 0.0 || srcSr <= 0.0 || totalFrames <= 0) {
-                        instance.lastSelectedIndexForPlayback = -1;
-                        continue;
-                    }
-
-                    // Align playback position for the selected slot
-                    // when it changes, using the continuous global
-                    // beat position.
-                    if (slot.beats > 0 && totalFrames > 0 &&
-                        instance.readPositions.size() ==
-                            config.slots.size() &&
-                        instance.lastSelectedIndexForPlayback !=
-                            slotIndex) {
-                        const unsigned int beatsPerLoop =
-                            static_cast<unsigned int>(slot.beats);
-                        if (beatsPerLoop > 0U) {
-                            const double loopBeatsMod = std::fmod(
-                                loopBeats,
-                                static_cast<double>(beatsPerLoop));
-                            const double fracBeat =
-                                loopBeatsMod /
-                                static_cast<double>(beatsPerLoop);
-                            const double targetFrame =
-                                fracBeat *
-                                static_cast<double>(totalFrames);
-
-                            const double clampedFrame = juce::jlimit(
-                                0.0,
-                                static_cast<double>(
-                                    std::max(totalFrames - 1, 0)),
-                                targetFrame);
-
-                            instance.readPositions[static_cast<
-                                std::size_t>(slotIndex)] =
-                                clampedFrame;
-                            instance.lastSelectedIndexForPlayback =
-                                slotIndex;
-                        }
-                    }
-
-                    double step = srcSr / sr;
-                    if (bpm > 0.0 && slot.beats > 0) {
-                        const double loopSeconds =
-                            static_cast<double>(buffer->numFrames) /
-                            buffer->sourceSampleRate;
-                        if (loopSeconds > 0.0) {
-                            const double desiredSeconds =
-                                (60.0 * static_cast<double>(slot.beats)) /
-                                bpm;
-                            if (desiredSeconds > 0.0) {
-                                const double rate =
-                                    loopSeconds / desiredSeconds;
-                                step *= rate;
-                            }
-                        }
-                    }
-
-                    double& pos = instance.readPositions[static_cast<
-                        std::size_t>(slotIndex)];
-                    if (pos < 0.0) {
-                        pos = 0.0;
-                    }
-
-                    const double framePos = pos;
-                    const int i0 = static_cast<int>(framePos);
-                    const int i1 = (i0 + 1) % totalFrames;
-                    const float frac = static_cast<float>(framePos -
-                                                          static_cast<
-                                                              double>(
-                                                              i0));
-
-                    const std::size_t base0 =
-                        static_cast<std::size_t>(i0) * 2U;
-                    const std::size_t base1 =
-                        static_cast<std::size_t>(i1) * 2U;
-                    if (base1 + 1 >=
-                        buffer->interleavedData.size()) {
-                        pos = std::fmod(pos + step,
-                                        static_cast<double>(
-                                            std::max(totalFrames, 1)));
-                    } else {
-                        const float l0 =
-                            buffer->interleavedData[base0 + 0];
-                        const float r0 =
-                            buffer->interleavedData[base0 + 1];
-                        const float l1 =
-                            buffer->interleavedData[base1 + 0];
-                        const float r1 =
-                            buffer->interleavedData[base1 + 1];
-
-                        const float l = l0 + (l1 - l0) * frac;
-                        const float r = r0 + (r1 - r0) * frac;
-
-                        // Apply the same AR-style envelope used in
-                        // the oscillator-voices branch so that Loop
-                        // gains are smoothed consistently even when
-                        // no generator voices are active.
-                        double envAmp = 1.0;
-                        {
-                            const double lastTarget =
-                                instance.prevTargetGain;
-                            const double tgt = static_cast<double>(
-                                loopGainTarget);
-                            const bool wasOn = lastTarget > 1.0e-4;
-                            const bool isOn = tgt > 1.0e-4;
-
-                            if (!wasOn && isOn) {
-                                instance.envPhase =
-                                    EnvelopePhase::kAttack;
-                                instance.envTimeInPhase = 0.0;
-                                instance.envValue = 0.0;
-                            } else if (wasOn && !isOn) {
-                                instance.envPhase =
-                                    EnvelopePhase::kRelease;
-                                instance.envTimeInPhase = 0.0;
-                            }
-
-                            instance.prevTargetGain = tgt;
-
-                            const double srLocal =
-                                sampleRate_ > 0.0 ? sampleRate_
-                                                  : 44100.0;
-                            const double dt =
-                                (srLocal > 0.0) ? (1.0 / srLocal)
-                                                : 0.0;
-
-                            auto phase = instance.envPhase;
-                            double value = instance.envValue;
-                            double tInPhase =
-                                instance.envTimeInPhase;
-
-                            const float attackMs = config.params.attackMs;
-                            const float releaseMs = config.params.releaseMs;
-
-                            const double attackSeconds =
-                                std::max(
-                                    0.0,
-                                    static_cast<double>(attackMs) /
-                                        1000.0);
-                            const double releaseSeconds =
-                                std::max(
-                                    0.0,
-                                    static_cast<double>(releaseMs) /
-                                        1000.0);
-
-                            switch (phase) {
-                                case EnvelopePhase::kIdle:
-                                    value = 0.0;
-                                    break;
-                                case EnvelopePhase::kAttack: {
-                                    if (attackSeconds <= 0.0) {
-                                        value = 1.0;
-                                        phase = EnvelopePhase::kSustain;
-                                        tInPhase = 0.0;
-                                    } else {
-                                        tInPhase += dt;
-                                        const double norm =
-                                            std::min(1.0,
-                                                     tInPhase /
-                                                         attackSeconds);
-                                        value = norm;
-                                        if (norm >= 1.0) {
-                                            phase =
-                                                EnvelopePhase::kSustain;
-                                            tInPhase = 0.0;
-                                        }
-                                    }
-                                    break;
-                                }
-                                case EnvelopePhase::kDecay:
-                                    phase = EnvelopePhase::kSustain;
-                                    value = 1.0;
-                                    tInPhase = 0.0;
-                                    break;
-                                case EnvelopePhase::kSustain:
-                                    value = 1.0;
-                                    break;
-                                case EnvelopePhase::kRelease: {
-                                    if (releaseSeconds <= 0.0) {
-                                        value = 0.0;
-                                        phase = EnvelopePhase::kIdle;
-                                        tInPhase = 0.0;
-                                    } else {
-                                        tInPhase += dt;
-                                        const double norm =
-                                            std::min(1.0,
-                                                     tInPhase /
-                                                         releaseSeconds);
-                                        value = std::max(0.0,
-                                                         1.0 - norm);
-                                        if (norm >= 1.0) {
-                                            phase =
-                                                EnvelopePhase::kIdle;
-                                            tInPhase = 0.0;
-                                        }
-                                    }
-                                    break;
-                                }
-                            }
-
-                            instance.envPhase = phase;
-                            instance.envValue = value;
-                            instance.envTimeInPhase = tInPhase;
-                            envAmp = value;
-                        }
-
-                        const double tgt = static_cast<double>(
-                            loopGainTarget);
-                        const float finalGain =
-                            juce::jlimit(0.0F, 1.0F,
-                                         static_cast<float>(tgt *
-                                                            envAmp));
-                        const float monoDry = l;
-                        const float monoWithGain = monoDry * finalGain;
-                        if (wfIndex >= 0 &&
-                            wfIndex < kMaxLoopWaveforms) {
-                            const int loopVoiceId =
-                                kMaxVoices + wfIndex;
-                            const float loopVisualSample =
-                                monoWithGain;
-                            visualVoices_.writeSamples(loopVoiceId,
-                                                        &loopVisualSample,
-                                                        1);
-                        }
-
-                        if (finalGain > 0.0F) {
-                            if (config.params.routeThroughFilter) {
-                                loopMixedL += monoWithGain;
-                                loopMixedR += r * finalGain;
-                            } else if (config.params.mixToMaster) {
-                                leftOut += monoWithGain;
-                                rightOut += r * finalGain;
-                            }
-
-                            if (matchesDelayLoop && delayBusActive) {
-                                loopDelaySumL += monoWithGain;
-                                loopDelaySumR += r * finalGain;
-                            }
-
-                            if (matchesReverbLoop && reverbBusActive) {
-                                loopReverbSumL += monoWithGain;
-                                loopReverbSumR += r * finalGain;
-                            }
-                        }
-
-                        pos += step;
-                        if (pos >= static_cast<double>(totalFrames)) {
-                            pos = std::fmod(pos,
-                                            static_cast<double>(
-                                                std::max(
-                                                    totalFrames,
-                                                    1)));
-                        }
-                    }
+                if (delayBusActive && loopMatchesDelay(loopModuleId)) {
+                    loopDelaySumL += rendered->leftWithGain;
+                    loopDelaySumR += rendered->right * rendered->gain;
+                }
+                if (reverbBusActive && loopMatchesReverb(loopModuleId)) {
+                    loopReverbSumL += rendered->leftWithGain;
+                    loopReverbSumR += rendered->right * rendered->gain;
                 }
             }
+        }
 
-            // Optionally process the summed Loop output through the
-            // Loop bus filter so that Loop → Filter connections
-            // affect loop audio even in scenes without active
-            // generators.
-            float loopFilteredL = loopMixedL;
-            float loopFilteredR = loopMixedR;
-            if (loopFilterOn) {
-                loopFilteredL =
-                    loopBus.filterL.processSample(0, loopFilteredL);
-                loopFilteredR =
-                    loopBus.filterR.processSample(0, loopFilteredR);
+        if (serial != nullptr) {
+            writeSerialFrame(sample);
+            continue;
+        }
+
+        // Optionally run the summed Loop output through the
+        // Loop bus filter so that Loop → Filter connections in
+        // the Scene can shape loop audio without affecting other
+        // paths.
+        float loopFilteredL = loopMixedL;
+        float loopFilteredR = loopMixedR;
+        if (loopFilterOn) {
+            loopFilteredL =
+                loopBus.filterL.processSample(0, loopFilteredL);
+            loopFilteredR =
+                loopBus.filterR.processSample(0, loopFilteredR);
+        }
+
+        // Expose the post-filter Loop bus output as a dedicated
+        // visual voice. This represents the signal leaving the
+        // Loop → Filter chain and will be used by FX/module
+        // visuals where Loop audio is upstream.
+        visualVoices_.writeSamples(kVisualVoiceIdLoopBus,
+                                   &loopFilteredL, 1);
+
+        if (filteredLoopsMixToMaster) {
+            leftOut += loopFilteredL;
+            rightOut += loopFilteredR;
+        }
+        if (delayTargetsFilteredLoop) {
+            loopDelaySumL += loopFilteredL;
+            loopDelaySumR += loopFilteredR;
+        }
+        if (reverbTargetsFilteredLoop) {
+            loopReverbSumL += loopFilteredL;
+            loopReverbSumR += loopFilteredR;
+        }
+
+        if (delayTargetsLoop &&
+            (loopDelaySumL != 0.0F || loopDelaySumR != 0.0F)) {
+            float delayL = loopDelaySumL;
+            float delayR = loopDelaySumR;
+            processDelayBusSample(delayL, delayR);
+            if (delayBusActive) {
+                delayHadSourceInputThisSample = true;
             }
+            leftOut += delayL;
+            rightOut += delayR;
+        }
 
-            // Keep a dedicated visual voice for the Loop bus output
-            // so that Loop-only scenes and Loop→Filter chains have a
-            // stable post-filter waveform source.
-            visualVoices_.writeSamples(kVisualVoiceIdLoopBus,
-                                       &loopFilteredL, 1);
-
-            if (filteredLoopsMixToMaster) {
-                leftOut += loopFilteredL;
-                rightOut += loopFilteredR;
+        if (reverbTargetsLoop &&
+            (loopReverbSumL != 0.0F || loopReverbSumR != 0.0F)) {
+            float reverbL = loopReverbSumL;
+            float reverbR = loopReverbSumR;
+            processReverbBusSample(reverbL, reverbR);
+            if (reverbBusActive) {
+                reverbHadSourceInputThisSample = true;
             }
-            if (delayTargetsFilteredLoop) {
-                loopDelaySumL += loopFilteredL;
-                loopDelaySumR += loopFilteredR;
-            }
-            if (reverbTargetsFilteredLoop) {
-                loopReverbSumL += loopFilteredL;
-                loopReverbSumR += loopFilteredR;
-            }
+            leftOut += reverbL;
+            rightOut += reverbR;
+        }
 
-            if (delayTargetsLoop &&
-                (loopDelaySumL != 0.0F || loopDelaySumR != 0.0F)) {
-                float delayL = loopDelaySumL;
-                float delayR = loopDelaySumR;
-                processDelayBusSample(delayL, delayR);
-                if (delayBusActive) {
-                    delayHadSourceInputThisSample = true;
-                }
-                leftOut += delayL;
-                rightOut += delayR;
-            }
+        applyGlobalFxBus(leftOut, rightOut, delayHadSourceInputThisSample,
+                         reverbHadSourceInputThisSample);
 
-            if (reverbTargetsLoop &&
-                (loopReverbSumL != 0.0F || loopReverbSumR != 0.0F)) {
-                float reverbL = loopReverbSumL;
-                float reverbR = loopReverbSumR;
-                processReverbBusSample(reverbL, reverbR);
-                if (reverbBusActive) {
-                    reverbHadSourceInputThisSample = true;
-                }
-                leftOut += reverbL;
-                rightOut += reverbR;
-            }
+        leftOut = juce::jlimit(-0.9F, 0.9F, leftOut);
+        rightOut = juce::jlimit(-0.9F, 0.9F, rightOut);
 
-            // Apply global Delay / Reverb FX when configured.
-            const float globalFxInputL = leftOut;
-            const float globalFxInputR = rightOut;
-
-            if (delayApplyGlobal) {
-                float delayL = globalFxInputL;
-                float delayR = globalFxInputR;
-                processDelayBusSample(delayL, delayR);
-                if (delayBusActive) {
-                    delayHadSourceInputThisSample = true;
-                }
-                leftOut += delayL;
-                rightOut += delayR;
-            }
-
-            if (reverbApplyGlobal) {
-                float reverbL = globalFxInputL;
-                float reverbR = globalFxInputR;
-                processReverbBusSample(reverbL, reverbR);
-                if (reverbBusActive) {
-                    reverbHadSourceInputThisSample = true;
-                }
-                leftOut += reverbL;
-                rightOut += reverbR;
-            }
-
-            if (!delayHadSourceInputThisSample && delayBusActive &&
-                delayTailSamples > 0) {
-                float tailL = 0.0F;
-                float tailR = 0.0F;
-                processDelayBusSample(tailL, tailR);
-                leftOut += tailL;
-                rightOut += tailR;
-            }
-
-            if (!reverbHadSourceInputThisSample && reverbBusActive &&
-                reverbTailSamples > 0) {
-                float tailL = 0.0F;
-                float tailR = 0.0F;
-                processReverbBusSample(tailL, tailR);
-                leftOut += tailL;
-                rightOut += tailR;
-            }
-
-            if (delayHadSourceInputThisSample) {
-                delayTailSamples = kDelayTailHoldSamples;
-            } else if (delayTailSamples > 0) {
-                --delayTailSamples;
-            }
-
-            if (reverbHadSourceInputThisSample) {
-                reverbTailSamples = kDelayTailHoldSamples;
-            } else if (reverbTailSamples > 0) {
-                --reverbTailSamples;
-            }
-
-            leftOut = juce::jlimit(-0.9F, 0.9F, leftOut);
-            rightOut = juce::jlimit(-0.9F, 0.9F, rightOut);
-
-            for (int channel = 0; channel < numOutputChannels; ++channel) {
-                if (auto* buffer = outputChannelData[channel]) {
-                    if (channel == 0) {
-                        buffer[sample] = leftOut;
-                    } else if (channel == 1) {
-                        buffer[sample] = rightOut;
-                    } else {
-                        buffer[sample] = leftOut;
-                    }
+        for (int channel = 0; channel < numOutputChannels; ++channel) {
+            if (auto* buffer = outputChannelData[channel]) {
+                if (channel == 0) {
+                    buffer[sample] = leftOut;
+                } else if (channel == 1) {
+                    buffer[sample] = rightOut;
+                } else {
+                    // Duplicate left channel into any extra
+                    // outputs.
+                    buffer[sample] = leftOut;
                 }
             }
         }
