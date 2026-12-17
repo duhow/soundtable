@@ -23,6 +23,7 @@
 
 #include "soundtable_version.h"
 
+#include "CameraOrientation.h"
 #include "OscSender.h"
 #include "TrackerEngine.h"
 #include "TrackerState.h"
@@ -186,6 +187,12 @@ int main(int argc, char** argv)
 	program.add_argument("-w", "--viewer")
 	    .help("Show debug thresholded view from TrackerEngine.")
 	    .flag();
+	program.add_argument("--flip-horizontal")
+	    .help("Flip the camera image left to right before tracking.")
+	    .flag();
+	program.add_argument("--flip-vertical")
+	    .help("Flip the camera image top to bottom before tracking.")
+	    .flag();
 	program.add_argument("-ds", "--no-downscale")
 	    .help("Disable internal downscaling in TrackerEngine.")
 	    .flag();
@@ -212,6 +219,8 @@ int main(int argc, char** argv)
 
 	const auto mode = parseRunModeString(program.get<std::string>("--mode"));
 	const bool debugView = program.get<bool>("--viewer");
+	const bool flipHorizontal = program.get<bool>("--flip-horizontal");
+	const bool flipVertical = program.get<bool>("--flip-vertical");
 	const bool noDownscale = program.get<bool>("--no-downscale");
 	const bool disableAutofocus = program.get<bool>("--no-autofocus");
 	const bool forceOsc = program.get<bool>("--osc");
@@ -398,6 +407,7 @@ int main(int argc, char** argv)
 			std::cerr << "[soundtable-tracker] Error capturing frame." << std::endl;
 			break;
 		}
+		soundtable::tracker::applyCameraFlips(frame, flipHorizontal, flipVertical);
 
 		++frames;
 
@@ -696,14 +706,11 @@ int main(int argc, char** argv)
 				}
 			}
 
-			cv::Mat display;
-			cv::flip(sourceForDebug, display, 1);
-
 			cv::Mat displayColor;
-			if (display.channels() == 1) {
-				cv::cvtColor(display, displayColor, cv::COLOR_GRAY2BGR);
+			if (sourceForDebug.channels() == 1) {
+				cv::cvtColor(sourceForDebug, displayColor, cv::COLOR_GRAY2BGR);
 			} else {
-				displayColor = display;
+				displayColor = sourceForDebug;
 			}
 
 			if (mode == RunMode::Live) {
@@ -719,9 +726,8 @@ int main(int argc, char** argv)
 					if (cx >= imgWidth) cx = imgWidth - 1;
 					if (cy >= imgHeight) cy = imgHeight - 1;
 
-					const int cxFlipped = imgWidth - 1 - cx;
-					const cv::Point topLeft(cxFlipped - halfSize, cy - halfSize);
-					const cv::Point bottomRight(cxFlipped + halfSize, cy + halfSize);
+					const cv::Point topLeft(cx - halfSize, cy - halfSize);
+					const cv::Point bottomRight(cx + halfSize, cy + halfSize);
 					cv::rectangle(displayColor, topLeft, bottomRight, cv::Scalar(0, 0, 255), 2);
 				}
 			}

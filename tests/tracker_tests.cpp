@@ -1,3 +1,4 @@
+#include <array>
 #include <cassert>
 #include <iostream>
 
@@ -5,12 +6,28 @@
 #include <opencv2/imgproc.hpp>
 #include <opencv2/imgcodecs.hpp>
 
+#include "CameraOrientation.h"
 #include "TrackerEngine.h"
 
 using soundtable::tracker::TrackerEngine;
 using soundtable::tracker::TrackedObjectList;
 
 namespace {
+
+bool cameraFlipsMatchExpected()
+{
+    const auto matches = [](bool horizontal, bool vertical,
+                            const std::array<unsigned char, 6>& expected) {
+        std::array<unsigned char, 6> pixels{1, 2, 3, 4, 5, 6};
+        cv::Mat frame(2, 3, CV_8UC1, pixels.data());
+        soundtable::tracker::applyCameraFlips(frame, horizontal, vertical);
+        return pixels == expected;
+    };
+    return matches(false, false, {1, 2, 3, 4, 5, 6}) &&
+           matches(true, false, {3, 2, 1, 6, 5, 4}) &&
+           matches(false, true, {4, 5, 6, 1, 2, 3}) &&
+           matches(true, true, {6, 5, 4, 3, 2, 1});
+}
 
 cv::Mat loadFiducialImage(const std::string& filename)
 {
@@ -54,6 +71,11 @@ int expectedIdFromFilename(const std::string& filename)
 
 int main()
 {
+    if (!cameraFlipsMatchExpected()) {
+        std::cerr << "soundtable-tracker-tests: unexpected camera orientation\n";
+        return 1;
+    }
+
     // Load the first image to initialise the engine dimensions
     const std::string firstFile = "fiducial_30.jpg";
     const cv::Mat firstImage = loadFiducialImage(firstFile);

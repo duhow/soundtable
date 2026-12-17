@@ -42,6 +42,8 @@ private:
     juce::ComboBox camera_, resolution_, fps_;
     juce::Label cameraLabel_, resolutionLabel_, fpsLabel_, status_;
     juce::ToggleButton showViewer_{"Show camera preview window"};
+    juce::ToggleButton flipHorizontal_{"Horizontal flip"};
+    juce::ToggleButton flipVertical_{"Vertical flip"};
     juce::TextButton save_{"Save preferences"};
 };
 

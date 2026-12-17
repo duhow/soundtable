@@ -209,6 +209,8 @@ CameraPreferences::CameraPreferences()
     addField(resolutionLabel_, resolution_, "Resolution");
     addField(fpsLabel_, fps_, "Frame rate");
     addAndMakeVisible(showViewer_);
+    addAndMakeVisible(flipHorizontal_);
+    addAndMakeVisible(flipVertical_);
     addAndMakeVisible(save_);
     addAndMakeVisible(status_);
     camera_.setTextWhenNothingSelected("Select a camera");
@@ -224,6 +226,10 @@ void CameraPreferences::reload()
     const auto config = loadCameraSettings();
     showViewer_.setToggleState(!config || config->getBoolAttribute("showViewer", true),
                                juce::dontSendNotification);
+    flipHorizontal_.setToggleState(config && config->getBoolAttribute("flipHorizontal"),
+                                   juce::dontSendNotification);
+    flipVertical_.setToggleState(config && config->getBoolAttribute("flipVertical"),
+                                 juce::dontSendNotification);
     const auto savedDevice = config ? config->getStringAttribute("device") : juce::String();
     camera_.clear(juce::dontSendNotification);
     int selected = !devices_.empty() && savedDevice.isEmpty() ? 1 : 0;
@@ -347,6 +353,8 @@ void CameraPreferences::save()
     if (config == nullptr) config = settings->createNewChildElement(kCameraTag);
     if (!updateSelectedCamera(*config)) return;
     config->setAttribute("showViewer", showViewer_.getToggleState() ? 1 : 0);
+    config->setAttribute("flipHorizontal", flipHorizontal_.getToggleState() ? 1 : 0);
+    config->setAttribute("flipVertical", flipVertical_.getToggleState() ? 1 : 0);
     const bool saved = file.getParentDirectory().createDirectory().wasOk() && settings->writeTo(file);
     status_.setText(saved ? "Saved. Applies the next time you open the tracker."
                           : "Could not save camera preferences.", juce::dontSendNotification);
@@ -367,6 +375,8 @@ std::optional<juce::StringArray> CameraPreferences::trackerArguments(juce::Strin
     juce::StringArray args{"--camera", juce::String(device->index)};
     if (!config || config->getBoolAttribute("showViewer", true)) args.add("--viewer");
     if (config) {
+        if (config->getBoolAttribute("flipHorizontal")) args.add("--flip-horizontal");
+        if (config->getBoolAttribute("flipVertical")) args.add("--flip-vertical");
         const auto resolution = config->getStringAttribute("resolution");
         const auto format = config->getStringAttribute("format");
         const int rate = config->getIntAttribute("fps");
@@ -389,7 +399,9 @@ void CameraPreferences::resized()
     row(cameraLabel_, camera_);
     row(resolutionLabel_, resolution_);
     row(fpsLabel_, fps_);
-    showViewer_.setBounds(area.removeFromTop(34));
+    showViewer_.setBounds(area.removeFromTop(30));
+    flipHorizontal_.setBounds(area.removeFromTop(30));
+    flipVertical_.setBounds(area.removeFromTop(30));
     area.removeFromTop(8);
     save_.setBounds(area.removeFromTop(34).withWidth(150));
     status_.setBounds(area.removeFromTop(32));
