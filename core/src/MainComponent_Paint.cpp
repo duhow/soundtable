@@ -597,7 +597,7 @@ void MainComponent::paint(juce::Graphics& g)
         paintCentralPulses(g, bounds, centre);
 
         // -----------------------------------------------------------------
-        // Draw only the effective terminal-to-master routes.
+        // Draw terminal routes and explicit links to master.
         const auto& audioEdges = audioEngine_.audioGraph().audio_edges_view();
         // -----------------------------------------------------------------
         for (const auto& [id, object] : objects) {
@@ -662,12 +662,14 @@ void MainComponent::paint(juce::Graphics& g)
                 }
                 const bool held = activeConnectionHold_ && activeConnectionHold_->is_object_line &&
                                   activeConnectionHold_->object_id == id;
+                const bool delivers = audioEngine_.serialConnectionOpen(
+                    object.logical_id(), soundtable::MASTER_OUTPUT_ID);
                 g.setColour(touchCutObjects_.contains(id)
                     ? juce::Colours::yellow.withAlpha(0.9F)
                     : hardlink ? juce::Colours::red.withAlpha(0.8F)
                                : juce::Colours::white.withAlpha(0.7F));
                 paintSerialConnection(g, audioEngine_, object.logical_id(),
-                    {cx, cy}, centre, !open || held, drawWaveformOnLine);
+                    {cx, cy}, centre, !open || held || !delivers, drawWaveformOnLine);
                 continue;
             }
 
