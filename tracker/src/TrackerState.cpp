@@ -2,34 +2,19 @@
 
 namespace soundtable::tracker {
 
-void TrackerState::update(const TrackedObjectList& objects)
+std::vector<int> TrackerState::update(const TrackedObjectList& objects)
 {
-    // Marcar presentes como vistos este frame.
+    for (auto& entry : missingFramesById_) {
+        ++entry.second;
+    }
+
     for (const auto& obj : objects) {
         missingFramesById_[obj.id] = 0;
     }
 
-    // Incrementar el contador de frames ausentes para los que no han aparecido.
-    for (auto& entry : missingFramesById_) {
-        const int id = entry.first;
-        bool found = false;
-        for (const auto& obj : objects) {
-            if (obj.id == id) {
-                found = true;
-                break;
-            }
-        }
-        if (!found) {
-            ++entry.second;
-        }
-    }
-}
-
-std::vector<int> TrackerState::collectRemovals(const int maxMissingFrames)
-{
     std::vector<int> removed;
     for (auto it = missingFramesById_.begin(); it != missingFramesById_.end();) {
-        if (it->second >= maxMissingFrames) {
+        if (it->second >= removalFrameCount_) {
             removed.push_back(it->first);
             it = missingFramesById_.erase(it);
         } else {
@@ -37,6 +22,16 @@ std::vector<int> TrackerState::collectRemovals(const int maxMissingFrames)
         }
     }
     return removed;
+}
+
+std::vector<std::int32_t> TrackerState::aliveSessionIds() const
+{
+    std::vector<std::int32_t> ids;
+    ids.reserve(missingFramesById_.size());
+    for (const auto& entry : missingFramesById_) {
+        ids.push_back(entry.first);
+    }
+    return ids;
 }
 
 } // namespace soundtable::tracker

@@ -39,6 +39,7 @@ find_package(OpenCV REQUIRED core imgproc imgcodecs)
 add_executable(soundtable-tracker-tests
     tracker_tests.cpp
     ../tracker/src/TrackerEngine.cpp
+    ../tracker/src/TrackerState.cpp
     ${REACTIVISION_SOURCES}
 )
 

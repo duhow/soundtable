@@ -10,8 +10,6 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
-#include <unordered_set>
-#include <utility>
 #include <vector>
 
 #include <argparse/argparse.hpp>
@@ -24,6 +22,7 @@
 #include "soundtable_version.h"
 
 #include "CameraOrientation.h"
+#include "MarkerMapping.h"
 #include "OscSender.h"
 #include "TrackerEngine.h"
 #include "TrackerState.h"
@@ -126,35 +125,6 @@ RunMode parseRunModeString(const std::string& mode)
 		return RunMode::Synthetic;
 	}
 	return RunMode::Live;
-}
-
-// Maps physical tracker marker IDs to logical module IDs used by the
-// JUCE core. Logical IDs must match the module ids created when loading
-// the default Reactable patch (see com.reactable/Resources/default.rtp
-// and ReactableRtpLoader).
-//
-// Unknown markers fall back to the Output module ("-1") so they are
-// visible but do not control any specific instrument module.
-std::string mapLogicalId(int markerId)
-{
-	switch (markerId) {
-	case 51: return "2";   // Tempo
-	case 53: return "0";   // Tonalizer
-	case 54: return "2";   // Tempo
-	case 56: return "1";   // Volume
-	case 44: return "5";   // Sequencer A
-	case 45: return "6";   // Sequencer B
-	case 24: return "24";  // Sample A
-	case 46: return "24";  // Sample A
-	case 47: return "29";  // Sample B
-	case 29: return "8";   // Filter
-	case 30: return "10";  // Delay A
-	case 31: return "11";  // Delay B
-	case 48: return "12";  // Modulator (Flanger)
-	case 26: return "46";  // Oscillator A
-	case 27: return "47";  // Oscillator B
-	default: return "-1";  // Output / unknown
-	}
 }
 
 } // namespace
@@ -354,19 +324,16 @@ int main(int argc, char** argv)
 		trackerEngine.setOnlySingleFilter(true);
 		std::cout << "[soundtable-tracker] Using single-threshold mode via --only-filter" << std::endl;
 	}
-	soundtable::tracker::TrackerState trackerState;
-	soundtable::tracker::TrackedObjectList lastStableObjectsForDebug;
-	std::unordered_map<int, soundtable::tracker::TrackedObject> lastStableById;
+	// Preserve the legacy OSC removal window; TUIO confirms on the next frame.
+	soundtable::tracker::TrackerState trackerState =
+	    outputMode == soundtable::tracker::TuioOutputMode::Tuio11
+	        ? soundtable::tracker::TrackerState{}
+	        : soundtable::tracker::TrackerState{15};
+	soundtable::tracker::TrackedObjectList lastDetectionsForDebug;
+	std::unordered_map<int, soundtable::tracker::TrackedObject> previousDetectionsById;
 	std::string initError;
 	int tuioFrameSeq = 0;
 	int tuioQuietFrameModuloCounter = 0;
-
-	// Require several consecutive detections of the same fiducial ID,
-	// with only small spatial jitter between frames, before considering
-	// it a valid object. This helps to filter out spurious and unstable
-	// detections coming from the camera feed.
-	std::unordered_map<int, int> consecutiveDetectionsById;
-	std::unordered_map<int, std::pair<float, float>> lastPositionById;
 
 	// Adaptive processing rate: when we have not seen any fiducials
 	// for a long time, we can reduce how often we run the expensive
@@ -375,7 +342,7 @@ int main(int argc, char** argv)
 	int framesWithoutDetections = 0;
 	bool lowProcessingRate = false;
 	double lastProcessingTimeSec = static_cast<double>(cv::getTickCount()) / cv::getTickFrequency();
-	double lastStableUpdateSec = 0.0;
+	double lastProcessedFrameSec = 0.0;
 
 	if (mode == RunMode::Live) {
 		int width = static_cast<int>(capture.get(cv::CAP_PROP_FRAME_WIDTH));
@@ -471,61 +438,14 @@ int main(int argc, char** argv)
 			}
 
 			if (!processedThisFrame) {
-				// Skip updates for this camera frame; keep last known
-				// stable objects and wait for the next processed one.
+				// An unprocessed frame does not count as a missed detection.
 				continue;
 			}
 
-			// Update per-ID consecutive detection counters for this frame.
-			// We only increase the streak if the fiducial stays close to its
-			// previous position; large jumps reset the counter.
-			constexpr float kMaxJitterNorm = 0.1F; // ~10% of table width/height.
-			const float kMaxJitterSq = kMaxJitterNorm * kMaxJitterNorm;
-			std::unordered_set<int> visibleIds;
-			for (const auto& obj : objects) {
-				visibleIds.insert(obj.id);
-				auto countIt = consecutiveDetectionsById.find(obj.id);
-				auto posIt = lastPositionById.find(obj.id);
-				if (countIt == consecutiveDetectionsById.end() || posIt == lastPositionById.end()) {
-					consecutiveDetectionsById[obj.id] = 1;
-					lastPositionById[obj.id] = {obj.x_norm, obj.y_norm};
-				} else {
-					const float dx = obj.x_norm - posIt->second.first;
-					const float dy = obj.y_norm - posIt->second.second;
-					const float distSq = dx * dx + dy * dy;
-					if (distSq > kMaxJitterSq) {
-						// Too much movement between frames: start a new streak.
-						countIt->second = 1;
-					} else {
-						++countIt->second;
-					}
-					posIt->second = {obj.x_norm, obj.y_norm};
-				}
+			if (debugView) {
+				lastDetectionsForDebug = objects;
 			}
-			// Reset counters and last known positions for IDs not visible
-			// in this frame so that we only accept detections seen in
-			// consecutive frames.
-			for (auto it = consecutiveDetectionsById.begin(); it != consecutiveDetectionsById.end();) {
-				if (visibleIds.find(it->first) == visibleIds.end()) {
-					lastPositionById.erase(it->first);
-					it = consecutiveDetectionsById.erase(it);
-				} else {
-					++it;
-				}
-			}
-
-			// Build the list of "stable" objects that have been seen in at
-			// least three consecutive frames. Only these will be reflected in
-			// lifetime tracking and OSC messages.
-			soundtable::tracker::TrackedObjectList stableObjects;
-			stableObjects.reserve(objects.size());
-			for (const auto& obj : objects) {
-				const auto it = consecutiveDetectionsById.find(obj.id);
-				const int consecutiveFrames = (it != consecutiveDetectionsById.end()) ? it->second : 0;
-				if (consecutiveFrames >= 0) { // NOTE: increase value if you need more stability or accuracy
-					stableObjects.push_back(obj);
-				}
-			}
+			soundtable::tracker::retainMappedDetections(objects);
 
 			// Maintain a simple heuristic of how many processed frames
 			// we have gone without seeing any objects. If we see nothing
@@ -545,17 +465,14 @@ int main(int argc, char** argv)
 				std::cout << "[soundtable-tracker] Fiducials detected again, resuming full-rate processing." << std::endl;
 			}
 
-			// Update lifetime tracking only with stable objects so that
-			// removals are also consistent with the stability threshold.
-			trackerState.update(stableObjects);
-			lastStableObjectsForDebug = stableObjects;
+			const auto removedIds = trackerState.update(objects);
 
 			// Estimate per-object velocities (normalised units per second)
-			// and angular velocity from the last stable sample.
-			const double dtSec = (lastStableUpdateSec > 0.0)
-			                        ? (nowSec - lastStableUpdateSec)
+			// and angular velocity from consecutive pose samples.
+			const double dtSec = (lastProcessedFrameSec > 0.0)
+			                        ? (nowSec - lastProcessedFrameSec)
 			                        : 0.0;
-			lastStableUpdateSec = nowSec;
+			lastProcessedFrameSec = nowSec;
 
 			if (oscSender.isOk()) {
 				bool shouldSendTuioThisFrame = true;
@@ -564,7 +481,7 @@ int main(int argc, char** argv)
 					// no tangible objects are detected, reduce the frequency
 					// of TUIO events to ~5 Hz by only sending one out of
 					// every three processed frames.
-					if (lowProcessingRate && stableObjects.empty()) {
+					if (lowProcessingRate && objects.empty()) {
 						++tuioQuietFrameModuloCounter;
 						if (tuioQuietFrameModuloCounter % 3 != 0) {
 							shouldSendTuioThisFrame = false;
@@ -576,37 +493,22 @@ int main(int argc, char** argv)
 
 				if (outputMode == soundtable::tracker::TuioOutputMode::Tuio11 && shouldSendTuioThisFrame) {
 					std::vector<OscSender::Message> messages;
-					messages.reserve(stableObjects.size() + 2U);
-
-					std::vector<std::int32_t> aliveIds;
-					aliveIds.reserve(stableObjects.size());
-					for (const auto& obj : stableObjects) {
-						aliveIds.push_back(obj.id);
-					}
-					messages.push_back(oscSender.buildTuio2DobjAlive(aliveIds));
-					for (const auto& obj : stableObjects) {
+					messages.reserve(objects.size() + 2U);
+					// Keep briefly missing sessions alive without inventing pose updates.
+					messages.push_back(oscSender.buildTuio2DobjAlive(trackerState.aliveSessionIds()));
+					for (const auto& obj : objects) {
 						const float angleRad = obj.angle_rad;
 
-						// Map physical fiducial ID to logical module ID
-						// and use that as the TUIO symbol ID.
-						const std::string logicalIdStr = mapLogicalId(obj.id);
-						int symbolId = obj.id;
-						try {
-							if (!logicalIdStr.empty()) {
-								symbolId = std::stoi(logicalIdStr);
-							}
-						} catch (const std::exception&) {
-							// Fallback: keep the physical id if parsing fails.
-						}
+						const int symbolId = *soundtable::tracker::mappedSymbolId(obj.id);
 
 						// Approximate velocities using the difference between
-						// the current and last stable pose for this id.
+						// this and the previous frame's pose for this id.
 						float vx = 0.0F;
 						float vy = 0.0F;
 						float omega = 0.0F;
 						if (dtSec > 0.0) {
-							if (const auto it = lastStableById.find(obj.id);
-							    it != lastStableById.end()) {
+							if (const auto it = previousDetectionsById.find(obj.id);
+							    it != previousDetectionsById.end()) {
 								const auto& prev = it->second;
 								vx = (obj.x_norm - prev.x_norm) /
 								     static_cast<float>(dtSec);
@@ -635,10 +537,11 @@ int main(int argc, char** argv)
 
 				} else if (outputMode == soundtable::tracker::TuioOutputMode::LegacyOsc) {
 					std::vector<OscSender::Message> messages;
-					messages.reserve(stableObjects.size() + 8U);
+					messages.reserve(objects.size() + removedIds.size());
 
-					for (const auto& obj : stableObjects) {
-						const std::string logicalId = mapLogicalId(obj.id);
+					for (const auto& obj : objects) {
+						const auto logicalId =
+						    std::to_string(*soundtable::tracker::mappedSymbolId(obj.id));
 						const float angleDegrees = obj.angle_rad *
 							(180.0F / static_cast<float>(M_PI));
 						std::cout << "[soundtable-tracker] fiducial " << obj.id
@@ -652,9 +555,6 @@ int main(int argc, char** argv)
 						        angleDegrees));
 					}
 
-					// Any id that has been missing for several frames is treated as
-					// removed from the musical area, similar to a TUIO remove event.
-					const auto removedIds = trackerState.collectRemovals(15);
 					for (const int id : removedIds) {
 						std::cout << "[soundtable-tracker] fiducial " << id
 							      << " removed from tracking" << '\n';
@@ -667,11 +567,11 @@ int main(int argc, char** argv)
 				}
 			}
 
-			// Update last stable poses after emitting messages so that
+			// Update previous poses after emitting messages so that
 			// the next frame can use them to compute velocities.
-			lastStableById.clear();
-			for (const auto& obj : stableObjects) {
-				lastStableById[obj.id] = obj;
+			previousDetectionsById.clear();
+			for (const auto& obj : objects) {
+				previousDetectionsById[obj.id] = obj;
 			}
 		}
 
@@ -718,7 +618,7 @@ int main(int argc, char** argv)
 				const int imgHeight = displayColor.rows;
 				const int halfSize = 20;
 
-				for (const auto& obj : lastStableObjectsForDebug) {
+				for (const auto& obj : lastDetectionsForDebug) {
 					int cx = static_cast<int>(obj.x_norm * static_cast<float>(imgWidth));
 					int cy = static_cast<int>(obj.y_norm * static_cast<float>(imgHeight));
 					if (cx < 0) cx = 0;

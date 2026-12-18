@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <unordered_map>
 #include <vector>
 
@@ -9,13 +10,16 @@ namespace soundtable::tracker {
 
 class TrackerState {
 public:
-    TrackerState() = default;
+    // Keep a session alive across one missed detection. A second consecutive
+    // miss confirms removal without waiting through a longer grace period.
+    explicit TrackerState(int removalFrameCount = 2)
+        : removalFrameCount_(removalFrameCount) {}
 
-    void update(const TrackedObjectList& objects);
-
-    [[nodiscard]] std::vector<int> collectRemovals(int maxMissingFrames);
+    [[nodiscard]] std::vector<int> update(const TrackedObjectList& objects);
+    [[nodiscard]] std::vector<std::int32_t> aliveSessionIds() const;
 
 private:
+    int removalFrameCount_;
     std::unordered_map<int, int> missingFramesById_;
 };
 
