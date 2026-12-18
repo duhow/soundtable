@@ -229,31 +229,7 @@ namespace {
 bool MainComponent::isInsideMusicArea(
     const soundtable::ObjectInstance& obj) const
 {
-    if (obj.docked()) {
-        return false;
-    }
-
-    // Hot callers (paint, audio, input) rely on a cached flag in
-    // ObjectInstance so that we do not need to recompute the
-    // geometry for every query. The flag is maintained by
-    // refreshInsideMusicAreaFlags() and by input handlers when an
-    // object is dragged.
     return obj.inside_music_area();
-}
-
-bool MainComponent::computeInsideMusicArea(
-    const soundtable::ObjectInstance& obj) const
-{
-    if (obj.docked()) {
-        return false;
-    }
-
-    // Inside-music check in table space: the musical surface is the
-    // disc of radius 1 centred at (0,0). ObjectInstance coordinates
-    // are expressed directly in that centre-origin system.
-    const float dx = obj.x();
-    const float dy = obj.y();
-    return (dx * dx + dy * dy) <= 1.0F;
 }
 
 float MainComponent::moduleControlRotation(const soundtable::ObjectInstance& obj) const

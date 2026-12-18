@@ -14,6 +14,34 @@ std::string muteKey(const Connection& connection)
     return makeConnectionMuteKey(connection, PortSignalKind::kAudio);
 }
 
+void testTrackedPositionUpdatesKeepMasterLineAndOrientation()
+{
+    Scene scene;
+    assert(scene.AddModule(std::make_unique<OscillatorModule>("source")));
+    assert(scene.AddModule(std::make_unique<OutputModule>(MASTER_OUTPUT_ID)));
+    ObjectInstance initial(1, "source", 0.6F, 0.0F, 0.0F);
+    scene.UpsertObject(initial);
+    AudioGraph graph;
+    graph.RebuildFromScene(scene);
+
+    // Consecutive camera poses can arrive between routing ticks. The line
+    // and control angle must follow the latest pose without a timer repair.
+    for (const float x : {0.6001F, 0.5999F, 1.0F}) {
+        scene.UpsertObject(ObjectInstance(1, "source", x, 0.0F, 0.1F,
+                                          0.01F, 0.0F, 0.0F));
+        const auto& object = scene.objects().at(1);
+        assert(object.inside_music_area() && graph.routes_directly_to_master("source"));
+        assert(std::sin(moduleControlRotation(object, scene, graph.edges())) < -0.999F);
+    }
+
+    scene.UpsertObject(ObjectInstance(1, "source", 1.001F, 0.0F, 0.1F));
+    assert(!scene.objects().at(1).inside_music_area());
+    scene.UpsertObject(initial);
+    assert(scene.objects().at(1).inside_music_area());
+    assert(scene.DockObject(1));
+    assert(!scene.objects().at(1).inside_music_area());
+}
+
 void testModuleControlsFaceSingleOutput()
 {
     Scene scene;
@@ -22,9 +50,7 @@ void testModuleControlsFaceSingleOutput()
     assert(scene.AddModule(std::make_unique<SequencerModule>("sequencer")));
     assert(scene.AddModule(std::make_unique<OutputModule>(MASTER_OUTPUT_ID)));
     const auto place = [&](int id, const char* module, float x, float y, bool docked = false) {
-        ObjectInstance object(id, module, x, y, 0.0F, docked);
-        object.set_inside_music_area(!docked);
-        scene.UpsertObject(object);
+        scene.UpsertObject(ObjectInstance(id, module, x, y, 0.0F, docked));
     };
     place(1, "source", 0.6F, 0.0F);
     place(2, "filter", 0.6F, 0.4F);
@@ -120,6 +146,7 @@ void testLoopRerouteAcrossInactiveFrame()
 
 int main()
 {
+    testTrackedPositionUpdatesKeepMasterLineAndOrientation();
     testModuleControlsFaceSingleOutput();
     testLoopRerouteAcrossInactiveFrame();
     Scene scene;

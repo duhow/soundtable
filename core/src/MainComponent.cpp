@@ -253,7 +253,6 @@ MainComponent::MainComponent(AudioEngine& audioEngine,
 
         scene_ = soundtable::Scene{};
         audioGraphRevision_.reset();
-        musicAreaRevision_.reset();
         spatialRoutingInputs_.reset();
         activeHardlinkCollisions_.clear();
 
@@ -827,12 +826,6 @@ MainComponent::MainComponent(AudioEngine& audioEngine,
             -1, soundtable::MASTER_OUTPUT_ID, 0.5F, 0.1F, 0.0F));
     }
     initialiseTableMenu();
-
-    // After the scene has been populated, recompute the cached flag
-    // that marks which objects lie inside the musical area so that
-    // early paint/audio passes can rely on this attribute without
-    // recomputing geometry.
-    refreshInsideMusicAreaFlags();
 
     // Attempt to resolve and load SoundFont2 files for any
     // Sampleplay modules present in the patch. The loader stores the

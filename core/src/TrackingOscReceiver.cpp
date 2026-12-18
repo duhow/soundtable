@@ -4,23 +4,6 @@
 
 namespace {
 constexpr int kDefaultPort = 3333;  // Aligned with common TUIO setups.
-
-void upsertTrackedObject(soundtable::Scene& scene,
-                         soundtable::ObjectInstance& object)
-{
-    const auto& objects = scene.objects();
-    const auto previous = objects.find(object.tracking_id());
-    if (previous != objects.end() &&
-        previous->second.logical_id() == object.logical_id() &&
-        previous->second.x() == object.x() &&
-        previous->second.y() == object.y() &&
-        previous->second.docked() == object.docked()) {
-        // The freshly decoded object has no derived membership yet.
-        // An angle/velocity update does not invalidate the cached flag.
-        object.set_inside_music_area(previous->second.inside_music_area());
-    }
-    scene.UpsertObject(object);
-}
 }  // namespace
 
 TrackingOscReceiver::TrackingOscReceiver(soundtable::Scene& scene, const int port)
@@ -174,7 +157,7 @@ void TrackingOscReceiver::handleObjectMessage(const juce::OSCMessage& message)
 
     soundtable::ObjectInstance instance(trackingId, logicalId, x, y,
                                     angleRadians);
-    upsertTrackedObject(scene_, instance);
+    scene_.UpsertObject(instance);
 }
 
 void TrackingOscReceiver::handleRemoveMessage(const juce::OSCMessage& message)
@@ -300,7 +283,7 @@ void TrackingOscReceiver::handleTuio2DobjMessage(
         soundtable::ObjectInstance instance(
             static_cast<std::int64_t>(sessionId), logicalId, x, y,
             angleRadians, velocityX, velocityY, angularVelocity);
-        upsertTrackedObject(scene_, instance);
+        scene_.UpsertObject(instance);
         tuioAliveSessionIds_.insert(sessionId);
     } else if (command == "alive") {
         // Build the new alive set of session ids.

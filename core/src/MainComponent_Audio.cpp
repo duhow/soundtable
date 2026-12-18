@@ -121,32 +121,6 @@ bool MainComponent::isConnectionMuted(const soundtable::Connection& connection) 
     return mutedConnections_.contains(connectionMuteKey(connection));
 }
 
-void MainComponent::refreshInsideMusicAreaFlags()
-{
-    if (musicAreaRevision_ == scene_.geometry_revision()) {
-        return;
-    }
-
-    // Take a snapshot so we can upsert safely while iterating.
-    const auto objectsSnapshot = scene_.objects();
-    for (const auto& [id, obj] : objectsSnapshot) {
-        juce::ignoreUnused(id);
-
-        // Recompute the inside-music flag in table space. Avoid
-        // touching the Scene when the flag has not changed since the
-        // previous tick to keep UpsertObject traffic minimal.
-        const bool inside = computeInsideMusicArea(obj);
-        if (inside == obj.inside_music_area()) {
-            continue;
-        }
-
-        auto updated = obj;
-        updated.set_inside_music_area(inside);
-        scene_.UpsertObject(updated);
-    }
-    musicAreaRevision_ = scene_.geometry_revision();
-}
-
 void MainComponent::toggleHardlinkBetweenObjects(
     const std::int64_t objectIdA, const std::int64_t objectIdB)
 {
@@ -1638,7 +1612,6 @@ void MainComponent::reconcileSpatialRouting()
 void MainComponent::timerCallback()
 {
     checkCameraTracker();
-    refreshInsideMusicAreaFlags();
 
     const auto& objects = scene_.objects();
     const auto& modules = scene_.modules();

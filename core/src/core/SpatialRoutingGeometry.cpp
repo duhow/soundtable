@@ -42,7 +42,7 @@ bool isConnectionGeometricallyActive(const ObjectInstance& from, const ObjectIns
 float moduleControlRotation(const ObjectInstance& source, const Scene& scene,
                             std::span<const AudioGraph::Edge> edges)
 {
-    if (source.docked() || !source.inside_music_area()) {
+    if (!source.inside_music_area()) {
         return 0.0F;
     }
 
@@ -59,7 +59,7 @@ float moduleControlRotation(const ObjectInstance& source, const Scene& scene,
             const auto it = std::ranges::find_if(objects, [&](const auto& entry) {
                 return entry.second.logical_id() == edge.to_module_id;
             });
-            if (it == objects.end() || it->second.docked() || !it->second.inside_music_area() ||
+            if (it == objects.end() || !it->second.inside_music_area() ||
                 (!edge.is_hardlink && !isConnectionGeometricallyActive(source, it->second))) {
                 continue;
             }

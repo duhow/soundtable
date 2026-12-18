@@ -109,19 +109,7 @@ private:
     [[nodiscard]] bool isInsideMusicArea(
         const soundtable::ObjectInstance& obj) const;
 
-    // Recompute and cache the inside-music-area flag on all
-    // objects in the Scene so that hot paths (paint, audio) can
-    // query a simple attribute instead of re-evaluating the
-    // geometry every time.
-    void refreshInsideMusicAreaFlags();
     void reconcileSpatialRouting();
-
-    // Compute whether a given object lies inside the current
-    // musical area based on the component bounds. This does not
-    // mutate the Scene; it is used by refreshInsideMusicAreaFlags
-    // and by input handlers when an object is being dragged.
-    [[nodiscard]] bool computeInsideMusicArea(
-        const soundtable::ObjectInstance& obj) const;
 
     // Map an ObjectInstance in table space (centre-origin, radius 1)
     // to component-space pixels for a given bounds rectangle.
@@ -206,7 +194,6 @@ private:
     std::optional<std::uint64_t> audioGraphRevision_;
     std::optional<std::uint64_t> audioGraphGeometryRevision_;
     std::unordered_set<std::string> activeAudioGraphModules_;
-    std::optional<std::uint64_t> musicAreaRevision_;
 
     struct SpatialRoutingInputs {
         std::uint64_t geometry;

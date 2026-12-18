@@ -36,12 +36,12 @@ class ObjectInstance {
 
   [[nodiscard]] bool inside_music_area() const
   {
-    return inside_music_area_;
+    // Positions are relative to the centre of the unit-radius table.
+    return !docked_ && x_ * x_ + y_ * y_ <= 1.0F;
   }
 
   void set_position(float x, float y);
   void set_angle_radians(float angle_radians);
-  void set_inside_music_area(bool inside_music_area);
 
  private:
   std::int64_t tracking_id_{0};
@@ -53,7 +53,6 @@ class ObjectInstance {
   float velocity_y_{0.0F};
   float angular_velocity_{0.0F};
   bool docked_{false};
-  bool inside_music_area_{false};
 };
 
 // High-level category so UI/logic can reason about module families.

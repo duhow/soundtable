@@ -17,8 +17,7 @@ ObjectInstance::ObjectInstance(const std::int64_t tracking_id,
       x_(x),
       y_(y),
       angle_radians_(angle_radians),
-      docked_(docked),
-      inside_music_area_(false) {}
+      docked_(docked) {}
 
 ObjectInstance::ObjectInstance(const std::int64_t tracking_id,
                                std::string logical_id, const float x,
@@ -35,8 +34,7 @@ ObjectInstance::ObjectInstance(const std::int64_t tracking_id,
       velocity_x_(velocity_x),
       velocity_y_(velocity_y),
       angular_velocity_(angular_velocity),
-      docked_(docked),
-      inside_music_area_(false) {}
+      docked_(docked) {}
 
 void ObjectInstance::set_position(const float x, const float y)
 {
@@ -47,11 +45,6 @@ void ObjectInstance::set_position(const float x, const float y)
 void ObjectInstance::set_angle_radians(const float angle_radians)
 {
   angle_radians_ = angle_radians;
-}
-
-void ObjectInstance::set_inside_music_area(const bool inside_music_area)
-{
-  inside_music_area_ = inside_music_area;
 }
 
 AudioModule::AudioModule(std::string id, const ModuleType type,
@@ -492,8 +485,7 @@ void Scene::UpsertObject(const ObjectInstance& object)
   if (sameLogicalObject) {
     auto& previous = current->second;
     if (previous.x() != object.x() || previous.y() != object.y() ||
-        previous.docked() != object.docked() ||
-        previous.inside_music_area() != object.inside_music_area()) {
+        previous.docked() != object.docked()) {
       ++geometryRevision_;
     }
     // The logical ID is already unique, so tracking updates to the same

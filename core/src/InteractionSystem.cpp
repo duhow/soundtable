@@ -2258,11 +2258,7 @@ void InteractionSystem::handlePointerDrag(const PointerEvent& event)
             updated.set_position(tableX, tableY);
         }
 
-        // Recompute and cache the inside-music-area flag for the
-        // updated object at its new position before writing it back
-        // into the Scene.
-        const bool isNowInsideMusic = owner_.computeInsideMusicArea(updated);
-        updated.set_inside_music_area(isNowInsideMusic);
+        const bool isNowInsideMusic = updated.inside_music_area();
         owner_.scene_.UpsertObject(updated);
 
         // When a module becomes active on the musical surface (either by
