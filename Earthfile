@@ -151,6 +151,198 @@ build:
     SAVE ARTIFACT dist/Soundtable AS LOCAL build/Soundtable
     SAVE ARTIFACT dist/soundtable-tracker AS LOCAL build/soundtable-tracker
 
+windows-toolchain:
+    FROM --platform=linux/amd64 ubuntu:24.04
+
+    ENV DEBIAN_FRONTEND=noninteractive
+    RUN apt-get update -qq && \
+        apt-get install -y -qq --no-install-recommends \
+            build-essential ca-certificates clang-18 cmake curl git \
+            libfreetype6-dev libfontconfig1-dev libgl1-mesa-dev \
+            libx11-dev libxcomposite-dev libxcursor-dev libxext-dev \
+            libxinerama-dev libxrandr-dev libxrender-dev \
+            lld-18 llvm-18 ninja-build pkg-config python3 unzip && \
+        rm -rf /var/lib/apt/lists/*
+
+    # xwin obtains the SDK and compiler runtime from Microsoft's distribution.
+    # The SDK is used only to build; do not export the SDK or its import libraries.
+    ARG XWIN_VERSION=0.10.0
+    ARG XWIN_SHA256=d870eb4b2f390878af6da1ccd3cf321d22fcb72720984853b4be732ae597fc88
+    ARG MSVC_MANIFEST_VERSION=17
+    ARG WINDOWS_SDK_VERSION=10.0.26100
+    ARG MSVC_CRT_VERSION=14.41.17.11
+    RUN curl -fsSL --retry 3 \
+            "https://github.com/Jake-Shadle/xwin/releases/download/${XWIN_VERSION}/xwin-${XWIN_VERSION}-x86_64-unknown-linux-musl.tar.gz" \
+            -o /tmp/xwin.tar.gz && \
+        printf '%s  %s\n' "$XWIN_SHA256" /tmp/xwin.tar.gz | sha256sum -c - && \
+        mkdir /tmp/xwin && tar -xzf /tmp/xwin.tar.gz -C /tmp/xwin --strip-components=1 && \
+        /tmp/xwin/xwin --accept-license --manifest-version "$MSVC_MANIFEST_VERSION" --arch x86_64 \
+            --sdk-version "$WINDOWS_SDK_VERSION" --crt-version "$MSVC_CRT_VERSION" \
+            --cache-dir /tmp/xwin-cache splat --output /opt/windows-sdk && \
+        rm -rf /tmp/xwin /tmp/xwin.tar.gz /tmp/xwin-cache
+
+    # Ubuntu lacks the clang-cl alias. JUCE spells this SDK include with a
+    # capital D, which the SDK's case-insensitive Windows host normally accepts.
+    RUN ln -sfn clang /usr/lib/llvm-18/bin/clang-cl && \
+        test -f /opt/windows-sdk/sdk/include/um/dbghelp.h && \
+        ln -sfn dbghelp.h /opt/windows-sdk/sdk/include/um/Dbghelp.h
+    COPY CMakeLists.txt /opt/windows-toolchain/CMakeLists.txt
+
+windows-toolchain-check:
+    FROM +windows-toolchain
+    WORKDIR /opt/windows-toolchain-check
+    RUN printf '%s\n' 'cmake_minimum_required(VERSION 3.22)' \
+            'project(WindowsToolchainCheck LANGUAGES CXX RC)' \
+            'add_executable(probe probe.cpp probe.rc)' > CMakeLists.txt && \
+        printf '%s\n' '#include <windows.h>' '#include <string>' \
+            'int main() { return std::wstring(L"probe").size() == 5 && GetCurrentProcessId() ? 0 : 1; }' > probe.cpp && \
+        printf '%s\n' '#include <windows.h>' '1 RCDATA { 1 }' > probe.rc && \
+        cmake -G Ninja -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=/opt/windows-toolchain/CMakeLists.txt && \
+        cmake --build build && \
+        /usr/lib/llvm-18/bin/llvm-readobj --file-headers build/probe.exe | grep 'IMAGE_FILE_MACHINE_AMD64'
+
+windows-downloads:
+    FROM --platform=linux/amd64 ubuntu:24.04
+    WORKDIR /opt/windows-inputs
+
+    # Keep downloads independent of the app sources and cross-toolchain.
+    RUN apt-get update -qq && \
+        apt-get install -y -qq --no-install-recommends binutils ca-certificates curl unzip && \
+        rm -rf /var/lib/apt/lists/*
+
+    ARG ZLIB_VERSION=1.3.2
+    ARG ZLIB_SHA256=bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16
+    ARG LIBZIP_VERSION=1.11.4
+    ARG LIBZIP_SHA256=8a247f57d1e3e6f6d11413b12a6f28a9d388de110adc0ec608d893180ed7097b
+    ARG FLUIDSYNTH_VERSION=2.6.1
+    ARG FLUIDSYNTH_SHA256=fab7a2e4b85675b66970f97a39bbc239729c5e0f237198b5922a6a73cbc8677c
+    RUN set -eu; \
+        fluidsynth_archive="fluidsynth-v${FLUIDSYNTH_VERSION}-win10-x64-cpp11"; \
+        curl -fsSL --retry 3 "https://github.com/madler/zlib/releases/download/v${ZLIB_VERSION}/zlib-${ZLIB_VERSION}.tar.gz" -o zlib.tar.gz; \
+        curl -fsSL --retry 3 "https://libzip.org/download/libzip-${LIBZIP_VERSION}.tar.xz" -o libzip.tar.xz; \
+        curl -fsSL --retry 3 \
+            "https://github.com/FluidSynth/fluidsynth/releases/download/v${FLUIDSYNTH_VERSION}/${fluidsynth_archive}.zip" \
+            -o /tmp/fluidsynth.zip; \
+        printf '%s  %s\n' \
+            "$ZLIB_SHA256" zlib.tar.gz \
+            "$LIBZIP_SHA256" libzip.tar.xz \
+            "$FLUIDSYNTH_SHA256" /tmp/fluidsynth.zip \
+            | sha256sum --strict -c -; \
+        unzip -q /tmp/fluidsynth.zip; \
+        mv "$fluidsynth_archive" fluidsynth; \
+        rm /tmp/fluidsynth.zip
+
+    # Versions of the DLLs shipped in the selected FluidSynth SDK.
+    ARG SNDFILE_VERSION=1.2.2
+    ARG SDL_VERSION=3.2.10
+    RUN set -eu; \
+        check_dll_version() { \
+            actual="$(strings -el "fluidsynth/bin/$1" | \
+                awk '/^FileVersion$/ && getline {gsub(/,[[:space:]]*/, "."); sub(/[.]0$/, ""); print; exit}')"; \
+            if [ "$actual" != "$2" ]; then \
+                printf '%s: expected version %s, found %s\n' "$1" "$2" "${actual:-unknown}" >&2; \
+                return 1; \
+            fi; \
+        }; \
+        check_dll_version sndfile.dll "$SNDFILE_VERSION"; \
+        check_dll_version SDL3.dll "$SDL_VERSION"; \
+        mkdir licenses; \
+        curl -fsSL --retry 3 "https://raw.githubusercontent.com/FluidSynth/fluidsynth/v${FLUIDSYNTH_VERSION}/LICENSE" -o licenses/fluidsynth.txt; \
+        curl -fsSL --retry 3 "https://raw.githubusercontent.com/libsndfile/libsndfile/${SNDFILE_VERSION}/COPYING" -o licenses/libsndfile.txt; \
+        curl -fsSL --retry 3 "https://raw.githubusercontent.com/libsdl-org/SDL/release-${SDL_VERSION}/LICENSE.txt" -o licenses/SDL.txt
+
+    SAVE ARTIFACT /opt/windows-inputs
+
+windows-deps:
+    FROM +windows-toolchain
+    WORKDIR /opt/windows-deps
+    COPY +windows-downloads/windows-inputs ./inputs
+
+    # Keep libzip and zlib static; use the validated upstream FluidSynth SDK.
+    RUN set -eu; \
+        mv inputs/fluidsynth inputs/licenses .; \
+        mkdir /tmp/zlib-src /tmp/libzip-src; \
+        tar -xf inputs/zlib.tar.gz -C /tmp/zlib-src --strip-components=1; \
+        tar -xf inputs/libzip.tar.xz -C /tmp/libzip-src --strip-components=1; \
+        cmake -S /tmp/zlib-src -B /tmp/zlib-build -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE=/opt/windows-toolchain/CMakeLists.txt \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/opt/windows-deps \
+            -DZLIB_BUILD_SHARED=OFF -DZLIB_BUILD_TESTING=OFF; \
+        cmake --build /tmp/zlib-build --parallel 4; \
+        cmake --install /tmp/zlib-build; \
+        cmake -S /tmp/libzip-src -B /tmp/libzip-build -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE=/opt/windows-toolchain/CMakeLists.txt \
+            -DCMAKE_POLICY_DEFAULT_CMP0091=NEW \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/opt/windows-deps \
+            -DCMAKE_PREFIX_PATH=/opt/windows-deps \
+            -DZLIB_LIBRARY_RELEASE=/opt/windows-deps/lib/zs.lib \
+            -DBUILD_SHARED_LIBS=OFF -DBUILD_TOOLS=OFF -DBUILD_REGRESS=OFF \
+            -DBUILD_EXAMPLES=OFF -DBUILD_DOC=OFF -DBUILD_OSSFUZZ=OFF; \
+        cmake --build /tmp/libzip-build --parallel 4; \
+        cmake --install /tmp/libzip-build; \
+        cp /tmp/zlib-src/LICENSE licenses/zlib.txt; \
+        cp /tmp/libzip-src/LICENSE licenses/libzip.txt; \
+        rm -rf inputs /tmp/zlib-src /tmp/zlib-build /tmp/libzip-src /tmp/libzip-build
+
+windows:
+    FROM +windows-deps
+    WORKDIR /opt/soundtable
+
+    # JUCE's Windows object files request mixed-case SDK libraries by name.
+    RUN set -eu; cd /opt/windows-sdk/sdk/lib/um/x86_64; \
+        for name in Dwrite D2d1 DComp DbgHelp; do \
+            lowercase="$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')"; \
+            test -f "$lowercase.lib"; \
+            ln -sfn "$lowercase.lib" "$name.lib"; \
+        done
+
+    COPY +version-info/version.txt ./version.txt
+    COPY JUCE ./JUCE
+    COPY CMakeLists.txt ./
+    COPY resources ./resources
+    COPY core ./core
+
+    # Also limit the native juceaide build, which runs during configuration.
+    ARG BUILD_JOBS=4
+    ENV CMAKE_BUILD_PARALLEL_LEVEL=$BUILD_JOBS
+    RUN cmake -S . -B build-windows -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE=/opt/windows-toolchain/CMakeLists.txt \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=/opt/windows-deps \
+            -DZLIB_LIBRARY_RELEASE=/opt/windows-deps/lib/zs.lib \
+            -DSOUNDTABLE_FLUIDSYNTH_SDK=/opt/windows-deps/fluidsynth \
+            -DSOUNDTABLE_ENABLE_TRACKER=OFF -DSOUNDTABLE_BUILD_TESTS=OFF \
+            -DSOUNDTABLE_VERSION_STRING="$(cat version.txt)" && \
+        cmake --build build-windows --target soundtable-core && \
+        mkdir windows-x64 && \
+        cp build-windows/core/soundtable-core_artefacts/Release/Soundtable.exe windows-x64/ && \
+        cp /opt/windows-deps/fluidsynth/bin/*.dll windows-x64/ && \
+        cp -r /opt/windows-deps/licenses windows-x64/
+
+    # Check the shipped PE files and their import closure before exporting.
+    RUN set -eu; cd windows-x64; \
+        for dll in libfluidsynth-3.dll sndfile.dll SDL3.dll; do test -s "$dll"; done; \
+        sdk_lib=/opt/windows-sdk/sdk/lib; \
+        available="$(find . -maxdepth 1 -iname '*.dll' -printf '%f\n'; \
+            find "$sdk_lib/um/x86_64" "$sdk_lib/ucrt/x86_64" -maxdepth 1 -iname '*.lib' -printf '%f\n' \
+                | sed 's/\.lib$/.dll/i'; \
+            printf '%s\n' ucrtbase.dll msvcrt.dll)"; \
+        for file in Soundtable.exe ./*.dll; do \
+            pe="$(/usr/lib/llvm-18/bin/llvm-readobj --file-headers --coff-imports "$file")"; \
+            printf '%s\n' "$pe" | grep -q 'Machine: IMAGE_FILE_MACHINE_AMD64'; \
+            if [ "$file" = Soundtable.exe ]; then \
+                printf '%s\n' "$pe" | grep -q 'Subsystem: IMAGE_SUBSYSTEM_WINDOWS_GUI'; \
+            fi; \
+            imports="$(printf '%s\n' "$pe" | awk 'tolower($1) == "name:" && tolower($2) ~ /[.]dll$/ {print $2}')"; \
+            test -n "$imports"; \
+            for dll in $imports; do \
+                printf '%s\n' "$available" | grep -Fxiq -- "$dll" || \
+                    { printf '%s has unresolved import: %s\n' "$file" "$dll" >&2; exit 1; }; \
+            done; \
+            printf 'Verified x64 and DLL imports: %s\n' "$file"; \
+        done
+
+    SAVE ARTIFACT windows-x64 AS LOCAL build/windows-x64
+
 
 # Target AppImage: genera un AppImage con todas las dependencias necesarias
 

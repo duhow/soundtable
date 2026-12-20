@@ -1,3 +1,53 @@
+# Earthly copies this file to a dedicated directory for use as a toolchain.
+# Detect that copy by location: nested compiler probes can load the file
+# through CMakeSystem.cmake without setting CMAKE_TOOLCHAIN_FILE.
+if(CMAKE_CURRENT_LIST_DIR STREQUAL "/opt/windows-toolchain")
+    set(CMAKE_SYSTEM_NAME Windows)
+    set(CMAKE_SYSTEM_PROCESSOR AMD64)
+
+    set(llvm_bin /usr/lib/llvm-18/bin)
+    set(windows_sdk /opt/windows-sdk)
+    set(CMAKE_C_COMPILER "${llvm_bin}/clang-cl")
+    set(CMAKE_CXX_COMPILER "${llvm_bin}/clang-cl")
+    set(CMAKE_C_COMPILER_TARGET x86_64-pc-windows-msvc)
+    set(CMAKE_CXX_COMPILER_TARGET x86_64-pc-windows-msvc)
+    set(CMAKE_LINKER "${llvm_bin}/lld-link")
+    set(CMAKE_AR "${llvm_bin}/llvm-lib")
+    set(CMAKE_MT "${llvm_bin}/llvm-mt")
+    set(CMAKE_RC_COMPILER "${llvm_bin}/llvm-rc")
+
+    set(compile_flags "")
+    set(resource_flags "")
+    foreach(include_dir IN ITEMS crt/include sdk/include/ucrt sdk/include/shared
+            sdk/include/um sdk/include/winrt sdk/include/cppwinrt)
+        string(APPEND compile_flags " /imsvc${windows_sdk}/${include_dir}")
+        string(APPEND resource_flags " /I${windows_sdk}/${include_dir}")
+    endforeach()
+    set(CMAKE_C_FLAGS_INIT "${compile_flags}")
+    set(CMAKE_CXX_FLAGS_INIT "${compile_flags}")
+    set(CMAKE_RC_FLAGS_INIT "${resource_flags}")
+
+    set(link_flags "")
+    foreach(lib_dir IN ITEMS crt/lib/x86_64 sdk/lib/um/x86_64 sdk/lib/ucrt/x86_64)
+        string(APPEND link_flags " /libpath:${windows_sdk}/${lib_dir}")
+    endforeach()
+    foreach(link_type IN ITEMS EXE SHARED MODULE)
+        set(CMAKE_${link_type}_LINKER_FLAGS_INIT "${link_flags}")
+    endforeach()
+
+    # The SDK stage installs only release CRT libraries. CMake's compiler
+    # probes need to link with the same runtime as the app and dependencies.
+    set(CMAKE_TRY_COMPILE_CONFIGURATION Release)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded)
+
+    set(CMAKE_FIND_ROOT_PATH /opt/windows-deps "${windows_sdk}")
+    set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+    set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+    set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
+    set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
+    return()
+endif()
+
 cmake_minimum_required(VERSION 3.20)
 
 # Resolve the project version before project():

@@ -43,6 +43,14 @@ if(UNIX AND NOT APPLE)
 
     # libzip for RTZ (ZIP archive) support in ReactableRtzLoader.
     pkg_check_modules(LIBZIP REQUIRED libzip)
+elseif(WIN32)
+    find_package(libzip CONFIG REQUIRED)
+    set(SOUNDTABLE_FLUIDSYNTH_SDK "" CACHE PATH "Directory containing the FluidSynth Windows SDK")
+    find_path(SOUNDTABLE_FLUIDSYNTH_INCLUDE_DIR fluidsynth.h
+        HINTS "${SOUNDTABLE_FLUIDSYNTH_SDK}/include" REQUIRED)
+    find_library(SOUNDTABLE_FLUIDSYNTH_LIBRARY
+        NAMES libfluidsynth-3 fluidsynth-3 libfluidsynth fluidsynth
+        HINTS "${SOUNDTABLE_FLUIDSYNTH_SDK}/lib" REQUIRED)
 endif()
 
 # Librería de dominio (modelo de escena, módulos, etc.)
@@ -76,11 +84,14 @@ if(UNIX AND NOT APPLE)
             ${FLUIDSYNTH_LIBRARIES}
             $<$<BOOL:${LIBZIP_FOUND}>:${LIBZIP_LIBRARIES}>
     )
+elseif(WIN32)
+    target_include_directories(soundtable-core-lib PUBLIC "${SOUNDTABLE_FLUIDSYNTH_INCLUDE_DIR}")
+    target_link_libraries(soundtable-core-lib PUBLIC "${SOUNDTABLE_FLUIDSYNTH_LIBRARY}" libzip::zip)
 endif()
 
 target_compile_definitions(soundtable-core-lib
     PUBLIC
-        $<$<BOOL:${LIBZIP_FOUND}>:SOUNDTABLE_HAVE_LIBZIP=1>
+        $<$<OR:$<BOOL:${LIBZIP_FOUND}>,$<PLATFORM_ID:Windows>>:SOUNDTABLE_HAVE_LIBZIP=1>
 )
 
 
