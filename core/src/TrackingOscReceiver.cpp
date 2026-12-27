@@ -9,6 +9,29 @@ constexpr float normToTable(const float value) noexcept
 {
     return 2.0F * value - 1.0F;
 }
+
+template <typename Format>
+void writeDebugLog(Format format)
+{
+#ifndef NDEBUG
+    juce::Logger::writeToLog("[soundtable-core] " + format());
+#else
+    (void)format;
+#endif
+}
+
+template <typename Format>
+void writeDebugLog(const juce::OSCMessage& message, Format format)
+{
+    writeDebugLog([&] {
+        return message.getAddressPattern().toString() + ": " + format();
+    });
+}
+
+void writeDebugLog(const juce::OSCMessage& message, const char* text)
+{
+    writeDebugLog(message, [text] { return juce::String(text); });
+}
 }  // namespace
 
 TrackingOscReceiver::TrackingOscReceiver(soundtable::Scene& scene, const int port)
@@ -45,26 +68,6 @@ void TrackingOscReceiver::setTuioCursorCallbacks(
     tuioCursorDownCallback_ = std::move(onDown);
     tuioCursorMoveCallback_ = std::move(onMove);
     tuioCursorUpCallback_ = std::move(onUp);
-}
-
-void TrackingOscReceiver::writeLog(
-    const juce::String& text)
-{
-#if !defined(NDEBUG)
-    juce::Logger::writeToLog("[soundtable-core] " + text);
-#endif
-    return;
-}
-
-void TrackingOscReceiver::writeLog(
-    const juce::OSCMessage& message,
-    const juce::String& text)
-{
-#if !defined(NDEBUG)
-    const auto address = message.getAddressPattern().toString();
-    juce::Logger::writeToLog(juce::String("[soundtable-core] ") + address + ": " + text);
-#endif
-    return;
 }
 
 void TrackingOscReceiver::setActivityCallback(
@@ -106,10 +109,10 @@ void TrackingOscReceiver::oscMessageReceived(const juce::OSCMessage& message)
     } else if (address == "/tuio/2Dcur") {
         handleTuio2DcurMessage(message);
     } else {
-        juce::String debug = "OSC message on unexpected address '" +
-                            address + "' (" + juce::String(message.size()) +
-                            " args)";
-        writeLog(debug);
+        writeDebugLog([&] {
+            return "OSC message on unexpected address '" + address +
+                "' (" + juce::String(message.size()) + " args)";
+        });
     }
 }
 
@@ -133,14 +136,14 @@ void TrackingOscReceiver::handleObjectMessage(const juce::OSCMessage& message)
     // Expected: int32 trackingId, string logicalId, float x, float y,
     // float angleDegrees.
     if (message.size() < 5) {
-        writeLog(message, "invalid argument count");
+        writeDebugLog(message, "invalid argument count");
         return;
     }
 
     if (!message[0].isInt32() || !message[1].isString() ||
         !message[2].isFloat32() || !message[3].isFloat32() ||
         !message[4].isFloat32()) {
-        writeLog(message, "unexpected argument types");
+        writeDebugLog(message, "unexpected argument types");
         return;
     }
 
@@ -169,7 +172,7 @@ void TrackingOscReceiver::handleRemoveMessage(const juce::OSCMessage& message)
 {
     // Expected: int32 trackingId.
     if (message.size() < 1 || !message[0].isInt32()) {
-        writeLog(message, "invalid arguments");
+        writeDebugLog(message, "invalid arguments");
         return;
     }
 
@@ -204,7 +207,7 @@ void TrackingOscReceiver::handleTuioHelloMessage(
     // Expected: tracker ID, TUIO version, tracker version, optional launch token.
     if (message.size() < 2 || !message[0].isString() ||
         !message[1].isString()) {
-        writeLog(message, "unexpected argument types");
+        writeDebugLog(message, "unexpected argument types");
         return;
     }
 
@@ -240,16 +243,18 @@ void TrackingOscReceiver::applyAliveSet(
     }
 
     if (!next.empty()) {
-        juce::String ids;
-        bool first = true;
-        for (const auto id : next) {
-            if (!first) {
-                ids += ",";
+        writeDebugLog(message, [&] {
+            juce::String ids;
+            bool first = true;
+            for (const auto id : next) {
+                if (!first) {
+                    ids += ",";
+                }
+                ids += juce::String(id);
+                first = false;
             }
-            ids += juce::String(id);
-            first = false;
-        }
-        writeLog(message, "alive: " + ids);
+            return "alive: " + ids;
+        });
     }
 
     for (const auto previousId : previous) {
@@ -268,13 +273,15 @@ void TrackingOscReceiver::handleTuio2DobjMessage(
     //   /tuio/2Dobj alive s_id1 s_id2 ...
     //   /tuio/2Dobj fseq frameSeq
     if (message.size() < 1 || !message[0].isString()) {
-        writeLog(message, "missing command string");
+        writeDebugLog(message, "missing command string");
         return;
     }
 
     const auto command = message[0].getString();
 
-    writeLog(message, "command '" + command + "' with " + juce::String(message.size()) + " args");
+    writeDebugLog(message, [&] {
+        return "command '" + command + "' with " + juce::String(message.size()) + " args";
+    });
 
     if (command == "set") {
         // Expect at least: set, s_id (int32), i_id (int32), x, y, a (floats).
@@ -283,7 +290,7 @@ void TrackingOscReceiver::handleTuio2DobjMessage(
         if (message.size() < 6 || !message[1].isInt32() ||
             !message[2].isInt32() || !message[3].isFloat32() ||
             !message[4].isFloat32() || !message[5].isFloat32()) {
-            writeLog(message, "set: invalid arguments");
+            writeDebugLog(message, "set: invalid arguments");
             return;
         }
 
@@ -306,13 +313,13 @@ void TrackingOscReceiver::handleTuio2DobjMessage(
         const float x = normToTable(xNorm);
         const float y = normToTable(yNorm);
 
-        juce::Logger::writeToLog(
-            "[soundtable-core] /tuio/2Dobj set: s_id=" +
-            juce::String(sessionId) + ", i_id=" +
-            juce::String(symbolId) + ", xNorm=" +
-            juce::String(xNorm, 3) + ", yNorm=" +
-            juce::String(yNorm, 3) + ", angleRad=" +
-            juce::String(angleRadians, 3));
+        writeDebugLog([&] {
+            return "/tuio/2Dobj set: s_id=" + juce::String(sessionId) +
+                ", i_id=" + juce::String(symbolId) + ", xNorm=" +
+                juce::String(xNorm, 3) + ", yNorm=" +
+                juce::String(yNorm, 3) + ", angleRad=" +
+                juce::String(angleRadians, 3);
+        });
 
         // The tracker now sends the logical module id as the TUIO
         // symbol id, so we can derive the Scene logical_id string
@@ -342,22 +349,22 @@ void TrackingOscReceiver::handleTuio2DcurMessage(
     //   /tuio/2Dcur alive s_id1 s_id2 ...
     //   /tuio/2Dcur fseq frameSeq
     if (message.size() < 1 || !message[0].isString()) {
-        juce::Logger::writeToLog(
-            "[soundtable-core] /tuio/2Dcur: missing command string");
+        writeDebugLog(message, "missing command string");
         return;
     }
 
     const auto command = message[0].getString();
 
-    juce::Logger::writeToLog("[soundtable-core] /tuio/2Dcur command '" +
-                             command + "' with " +
-                             juce::String(message.size()) + " args");
+    writeDebugLog([&] {
+        return "/tuio/2Dcur command '" + command + "' with " +
+            juce::String(message.size()) + " args";
+    });
 
     if (command == "set") {
         // Expect at least: set, s_id (int32), x, y (floats).
         if (message.size() < 4 || !message[1].isInt32() ||
             !message[2].isFloat32() || !message[3].isFloat32()) {
-            writeLog(message, "set: invalid arguments");
+            writeDebugLog(message, "set: invalid arguments");
             return;
         }
 
@@ -377,11 +384,11 @@ void TrackingOscReceiver::handleTuio2DcurMessage(
 
         tuioCursorPositions_[sessionId] = {normX, normY};
 
-        juce::Logger::writeToLog(
-            "[soundtable-core] /tuio/2Dcur set: s_id=" +
-            juce::String(sessionId) + ", xNorm=" +
-            juce::String(normX, 3) + ", yNorm=" +
-            juce::String(normY, 3));
+        writeDebugLog([&] {
+            return "/tuio/2Dcur set: s_id=" + juce::String(sessionId) +
+                ", xNorm=" + juce::String(normX, 3) + ", yNorm=" +
+                juce::String(normY, 3);
+        });
 
         if (isNew) {
             tuioCursorSessionIds_.insert(sessionId);

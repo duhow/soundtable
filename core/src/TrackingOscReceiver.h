@@ -71,9 +71,6 @@ private:
                        std::unordered_set<std::int32_t>& previous,
                        OnRemoved onRemoved);
 
-    void writeLog(const juce::String& text);
-    void writeLog(const juce::OSCMessage& message, const juce::String& text);
-
     void notifyActivity(ActivityKind kind);
 
     soundtable::Scene& scene_;
