@@ -1224,7 +1224,6 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                     phases_[v] += twoPiOverFs * freq;
 
                     const double phase = phases_[v];
-                    const double s = std::sin(phase);
 
                     switch (controls.waveform) {
                         case 1: { // Saw
@@ -1242,8 +1241,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                             break;
                         }
                         case 2: { // Square
-                            const float sq = (s >= 0.0 ? 1.0F : -1.0F);
-                            raw = sq;
+                            raw = std::sin(phase) >= 0.0 ? 1.0F : -1.0F;
                             break;
                         }
                         case 3: { // Noise
@@ -1262,7 +1260,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                         }
                         case 0:
                         default: { // Sine
-                            raw = static_cast<float>(s);
+                            raw = static_cast<float>(std::sin(phase));
                             break;
                         }
                     }
