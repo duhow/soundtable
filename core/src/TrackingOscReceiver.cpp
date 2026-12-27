@@ -4,6 +4,11 @@
 
 namespace {
 constexpr int kDefaultPort = 3333;  // Aligned with common TUIO setups.
+
+constexpr float normToTable(const float value) noexcept
+{
+    return 2.0F * value - 1.0F;
+}
 }  // namespace
 
 TrackingOscReceiver::TrackingOscReceiver(soundtable::Scene& scene, const int port)
@@ -148,8 +153,8 @@ void TrackingOscReceiver::handleObjectMessage(const juce::OSCMessage& message)
     // the table border lies at radius 1 (left edge X = -1, right edge X = +1).
     const auto xNorm = message[2].getFloat32();
     const auto yNorm = message[3].getFloat32();
-    const float x = 2.0F * xNorm - 1.0F;
-    const float y = 2.0F * yNorm - 1.0F;
+    const float x = normToTable(xNorm);
+    const float y = normToTable(yNorm);
     const auto angleDegrees = message[4].getFloat32();
 
     constexpr float kPi = juce::MathConstants<float>::pi;
@@ -221,6 +226,40 @@ void TrackingOscReceiver::handleTuioHelloMessage(
     }
 }
 
+template <typename OnRemoved>
+void TrackingOscReceiver::applyAliveSet(
+    const juce::OSCMessage& message,
+    std::unordered_set<std::int32_t>& previous,
+    OnRemoved onRemoved)
+{
+    std::unordered_set<std::int32_t> next;
+    for (int i = 1; i < message.size(); ++i) {
+        if (message[i].isInt32()) {
+            next.insert(message[i].getInt32());
+        }
+    }
+
+    if (!next.empty()) {
+        juce::String ids;
+        bool first = true;
+        for (const auto id : next) {
+            if (!first) {
+                ids += ",";
+            }
+            ids += juce::String(id);
+            first = false;
+        }
+        writeLog(message, "alive: " + ids);
+    }
+
+    for (const auto previousId : previous) {
+        if (!next.contains(previousId)) {
+            onRemoved(previousId);
+        }
+    }
+    previous = std::move(next);
+}
+
 void TrackingOscReceiver::handleTuio2DobjMessage(
     const juce::OSCMessage& message)
 {
@@ -264,8 +303,8 @@ void TrackingOscReceiver::handleTuio2DobjMessage(
             angularVelocity = message[8].getFloat32();
         }
 
-        const float x = 2.0F * xNorm - 1.0F;
-        const float y = 2.0F * yNorm - 1.0F;
+        const float x = normToTable(xNorm);
+        const float y = normToTable(yNorm);
 
         juce::Logger::writeToLog(
             "[soundtable-core] /tuio/2Dobj set: s_id=" +
@@ -286,36 +325,9 @@ void TrackingOscReceiver::handleTuio2DobjMessage(
         scene_.UpsertObject(instance);
         tuioAliveSessionIds_.insert(sessionId);
     } else if (command == "alive") {
-        // Build the new alive set of session ids.
-        std::unordered_set<std::int32_t> newAlive;
-        for (int i = 1; i < message.size(); ++i) {
-            if (message[i].isInt32()) {
-                newAlive.insert(message[i].getInt32());
-            }
-        }
-
-        if (!newAlive.empty()) {
-            juce::String ids;
-            bool first = true;
-            for (const auto id : newAlive) {
-                if (!first) {
-                    ids += ",";
-                }
-                ids += juce::String(id);
-                first = false;
-            }
-            writeLog(message, "alive: " + ids);
-        }
-
-        // Any id that was previously alive but is not in the new set
-        // is treated as removed and we dock its associated module.
-        for (const auto previousId : tuioAliveSessionIds_) {
-            if (newAlive.find(previousId) == newAlive.end()) {
-                dockTrackedObject(static_cast<std::int64_t>(previousId));
-            }
-        }
-
-        tuioAliveSessionIds_ = std::move(newAlive);
+        applyAliveSet(message, tuioAliveSessionIds_, [this](const std::int32_t id) {
+            dockTrackedObject(static_cast<std::int64_t>(id));
+        });
     } else if (command == "fseq") {
         // Frame sequence marker; we do not need it yet.
         return;
@@ -382,39 +394,12 @@ void TrackingOscReceiver::handleTuio2DcurMessage(
             }
         }
     } else if (command == "alive") {
-        // Build the new alive set of cursor session ids.
-        std::unordered_set<std::int32_t> newAlive;
-        for (int i = 1; i < message.size(); ++i) {
-            if (message[i].isInt32()) {
-                newAlive.insert(message[i].getInt32());
+        applyAliveSet(message, tuioCursorSessionIds_, [this](const std::int32_t id) {
+            if (tuioCursorUpCallback_) {
+                tuioCursorUpCallback_(id);
             }
-        }
-
-        if (!newAlive.empty()) {
-            juce::String ids;
-            bool first = true;
-            for (const auto id : newAlive) {
-                if (!first) {
-                    ids += ",";
-                }
-                ids += juce::String(id);
-                first = false;
-            }
-            writeLog(message, "alive: " + ids);
-        }
-
-        // Any id that was previously alive but is not in the new set
-        // is treated as a pointer up.
-        for (const auto previousId : tuioCursorSessionIds_) {
-            if (newAlive.find(previousId) == newAlive.end()) {
-                if (tuioCursorUpCallback_) {
-                    tuioCursorUpCallback_(previousId);
-                }
-                tuioCursorPositions_.erase(previousId);
-            }
-        }
-
-        tuioCursorSessionIds_ = std::move(newAlive);
+            tuioCursorPositions_.erase(id);
+        });
     } else if (command == "fseq") {
         // Frame sequence marker; currently unused.
         return;

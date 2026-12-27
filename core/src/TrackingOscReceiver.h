@@ -66,6 +66,10 @@ private:
     void handleTuio2DobjMessage(const juce::OSCMessage& message);
     void handleTuio2DcurMessage(const juce::OSCMessage& message);
     void dockTrackedObject(std::int64_t trackingId);
+    template <typename OnRemoved>
+    void applyAliveSet(const juce::OSCMessage& message,
+                       std::unordered_set<std::int32_t>& previous,
+                       OnRemoved onRemoved);
 
     void writeLog(const juce::String& text);
     void writeLog(const juce::OSCMessage& message, const juce::String& text);
