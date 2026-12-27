@@ -221,9 +221,16 @@ private:
     // each received message. The label disappears after 60 seconds
     // of inactivity.
     enum class InputActivityKind { kNone = 0, kOsc = 1, kTuio = 2 };
+    struct InputActivityDisplay {
+        InputActivityKind kind{InputActivityKind::kNone};
+        bool pulse{false};
+
+        bool operator==(const InputActivityDisplay&) const = default;
+    };
     InputActivityKind lastInputActivityKind_{InputActivityKind::kNone};
     double lastInputActivitySeconds_{0.0};
-    double inputActivityPulseSeconds_{0.0};
+    [[nodiscard]] InputActivityDisplay inputActivityDisplay(double nowSeconds) const;
+    [[nodiscard]] double getBpmLabelAlpha(double nowSeconds) const;
 
     // Sampleplay instrument label visibility: per-module timestamp of
     // the last time the instrument was changed or the module entered
@@ -277,6 +284,10 @@ private:
     // the more expensive paint calls at a lower, but still smooth,
     // cadence.
     double lastRepaintSeconds_{0.0};
+    bool fullRepaintPending_{true};
+    bool paintedCentralPulses_{false};
+    InputActivityDisplay paintedInputActivity_;
+    double paintedBpmLabelAlpha_{0.0};
 
     // Cached background image for the static table geometry
     // (black backdrop, coloured disc and soft outer ring). This is
@@ -305,6 +316,8 @@ private:
     };
 
     std::vector<Pulse> pulses_;
+    static constexpr float kCentralDotRadius = 6.0F;
+    static constexpr float kCentralRippleReach = 50.0F;
 
     // Animation phases.
     double connectionFlowPhase_{0.0};
@@ -476,10 +489,8 @@ private:
     void invalidateTableBackground();
     void renderTableBackgroundIfNeeded(const juce::Rectangle<int>& bounds);
 
-    // Request a repaint while enforcing a global rate-limit so
-    // that the UI does not exceed the target frame rate even when
-    // multiple sources (timer, input handlers) trigger repaints.
-    void repaintWithRateLimit();
+    void requestSceneRepaint() noexcept { fullRepaintPending_ = true; }
+    void updateSceneRepaint(double nowSeconds);
 
     void initialiseTableMenu();
     void toggleCameraTracker();

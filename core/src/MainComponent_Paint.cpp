@@ -262,17 +262,7 @@ void MainComponent::paint(juce::Graphics& g)
     // has been updated, then fade out smoothly.
     const double nowSeconds =
         juce::Time::getMillisecondCounterHiRes() / 1000.0;
-    double bpmLabelAlpha = 0.0;
-    if (bpmLastChangeSeconds_ > 0.0) {
-        const double elapsed = nowSeconds - bpmLastChangeSeconds_;
-        if (elapsed >= 0.0) {
-            if (elapsed <= 5.0) {
-                bpmLabelAlpha = 1.0;
-            } else if (elapsed <= 6.0) {
-                bpmLabelAlpha = 1.0 - (elapsed - 5.0);
-            }
-        }
-    }
+    const double bpmLabelAlpha = getBpmLabelAlpha(nowSeconds);
 
     // Dock area used as a reference for positioning small UI widgets
     // on the right-hand side (for example, the OSC/TUIO traffic
@@ -2571,7 +2561,7 @@ void MainComponent::paintCentralPulses(juce::Graphics& g,
     // Central node: fixed dot + ripples (already BPM-synchronised).
     // Colour and mute state are driven by the Reactable Output tangible
     // (type=Output) when available.
-    const float baseRadius = 6.0F;
+    const float baseRadius = kCentralDotRadius;
     const float masterAlpha = masterMuted_ ? 0.4F : 1.0F;
     g.setColour(masterColour_.withAlpha(masterAlpha));
     g.fillEllipse(centre.x - baseRadius, centre.y - baseRadius,
@@ -2586,8 +2576,7 @@ void MainComponent::paintCentralPulses(juce::Graphics& g,
         const float oneMinus = 1.0F - tRaw;
         const float tRadius = 1.0F - oneMinus * oneMinus * oneMinus;
 
-        const float maxRadius = pulse.strong ? 50.0F : 50.0F;
-        const float radius = baseRadius + tRadius * maxRadius;
+        const float radius = baseRadius + tRadius * kCentralRippleReach;
 
         // Smooth fade-out curve: keep the alpha stronger for longer and
         // then let it fall off more smoothly near the end of the pulse
@@ -3940,7 +3929,7 @@ void MainComponent::paintNodeModulePanel(
                                                   x01);
                         scene_.SetModuleParameter(moduleId, m.y_parameter,
                                                   y01);
-                        repaintWithRateLimit();
+                        requestSceneRepaint();
                     });
             }
 
@@ -4874,25 +4863,10 @@ void MainComponent::paintDockAndHud(
         const double nowSeconds =
             juce::Time::getMillisecondCounterHiRes() / 1000.0;
 
-        bool showLabel = false;
-        bool showPulse = false;
-        bool isTuio = false;
-
-        if (lastInputActivitySeconds_ > 0.0) {
-            const double idle = nowSeconds - lastInputActivitySeconds_;
-            if (idle >= 0.0 && idle <= 60.0) {
-                showLabel = true;
-                isTuio = (lastInputActivityKind_ ==
-                          InputActivityKind::kTuio);
-            }
-        }
-
-        if (inputActivityPulseSeconds_ > 0.0) {
-            const double pulseAge = nowSeconds - inputActivityPulseSeconds_;
-            if (pulseAge >= 0.0 && pulseAge <= 0.25) {
-                showPulse = true;
-            }
-        }
+        const auto activity = inputActivityDisplay(nowSeconds);
+        const bool showLabel = activity.kind != InputActivityKind::kNone;
+        const bool showPulse = activity.pulse;
+        const bool isTuio = activity.kind == InputActivityKind::kTuio;
 
         if (showLabel) {
             juce::Graphics::ScopedSaveState indicatorState(g);

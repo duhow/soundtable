@@ -7,6 +7,7 @@
 
 #include "MainComponent.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <memory>
@@ -104,21 +105,67 @@ void MainComponent::renderTableBackgroundIfNeeded(
     tableBackgroundDirty_ = false;
 }
 
-void MainComponent::repaintWithRateLimit()
+MainComponent::InputActivityDisplay MainComponent::inputActivityDisplay(
+    const double nowSeconds) const
 {
-    const double nowSeconds =
-        juce::Time::getMillisecondCounterHiRes() / 1000.0;
+    const double idle = nowSeconds - lastInputActivitySeconds_;
+    if (lastInputActivitySeconds_ <= 0.0 || idle < 0.0 || idle > 60.0) {
+        return {};
+    }
+    return {lastInputActivityKind_, idle <= 0.25};
+}
+
+double MainComponent::getBpmLabelAlpha(const double nowSeconds) const
+{
+    const double elapsed = nowSeconds - bpmLastChangeSeconds_;
+    if (bpmLastChangeSeconds_ <= 0.0 || elapsed < 0.0) {
+        return 0.0;
+    }
+    return juce::jlimit(0.0, 1.0, 6.0 - elapsed);
+}
+
+void MainComponent::updateSceneRepaint(const double nowSeconds)
+{
     constexpr double kMaxRepaintsPerSecond = 60.0;
     const double minRepaintInterval = 1.0 / kMaxRepaintsPerSecond;
 
     // Allow timer jitter: JUCE rounds the 60 Hz period down to 16 ms,
     // so a strict comparison would skip some frames.
     constexpr double kTimerJitterSeconds = 0.002;
-    if (nowSeconds - lastRepaintSeconds_ >=
+    if (nowSeconds - lastRepaintSeconds_ <
         minRepaintInterval - kTimerJitterSeconds) {
-        repaint();
-        lastRepaintSeconds_ = nowSeconds;
+        return;
     }
+
+    const auto activity = inputActivityDisplay(nowSeconds);
+    const double bpmAlpha = getBpmLabelAlpha(nowSeconds);
+    const bool hasPulses = !pulses_.empty();
+    const auto& objects = scene_.objects();
+    // On-table nodes can have live waveforms, playheads or sequencer
+    // highlights even when no object has moved.
+    const bool hasLiveNodes = std::any_of(objects.begin(), objects.end(), [](const auto& entry) {
+        const auto& object = entry.second;
+        return !object.docked() && object.logical_id() != soundtable::MASTER_OUTPUT_ID;
+    });
+
+    if (fullRepaintPending_ || hasLiveNodes || isTouchActive_ ||
+        activity != paintedInputActivity_ ||
+        std::abs(bpmAlpha - paintedBpmLabelAlpha_) > 0.0) {
+        repaint();
+        fullRepaintPending_ = false;
+        paintedInputActivity_ = activity;
+        paintedBpmLabelAlpha_ = bpmAlpha;
+    } else if (hasPulses || paintedCentralPulses_) {
+        // Include stroke and antialiasing, and clear the final ring
+        // once the pulse list becomes empty.
+        constexpr float diameter = 2.0F * (kCentralDotRadius + kCentralRippleReach + 5.0F);
+        repaint(getLocalBounds().toFloat().withSizeKeepingCentre(diameter, diameter)
+                    .getSmallestIntegerContainer());
+    } else {
+        return;
+    }
+    paintedCentralPulses_ = hasPulses;
+    lastRepaintSeconds_ = nowSeconds;
 }
 
 void MainComponent::invalidateDockBackground()
@@ -610,11 +657,12 @@ MainComponent::MainComponent(AudioEngine& audioEngine,
     // Track high-level input activity (OSC vs TUIO) so that the UI
     // can expose a small traffic indicator near the dock. The
     // callback runs on the JUCE message thread, so it can safely
-    // touch UI state and trigger repaints.
+    // touch UI state. The timer invalidates the indicator only when it changes.
     trackingOscReceiver_.setActivityCallback(
         [this](TrackingOscReceiver::ActivityKind kind) {
             const double nowSeconds =
                 juce::Time::getMillisecondCounterHiRes() / 1000.0;
+            const auto previous = inputActivityDisplay(nowSeconds);
 
             if (kind == TrackingOscReceiver::ActivityKind::kTuio) {
                 lastInputActivityKind_ = InputActivityKind::kTuio;
@@ -623,16 +671,16 @@ MainComponent::MainComponent(AudioEngine& audioEngine,
             }
 
             lastInputActivitySeconds_ = nowSeconds;
-            inputActivityPulseSeconds_ = nowSeconds;
-
-            repaintWithRateLimit();
+            if (inputActivityDisplay(nowSeconds) != previous) {
+                requestSceneRepaint();
+            }
         });
 
     // Lazy-initialised helper for the Loop file browser. It is
     // constructed once we know the Samples/ root directory.
     loopFileBrowser_ = std::make_unique<LoopFileBrowser>(
         loopFileBrowsers_, loopFileLists_, samplesRootDir_,
-        [this]() { repaintWithRateLimit(); },
+        [this]() { requestSceneRepaint(); },
         [this](const std::string& moduleId) {
             markLoopSampleLabelActive(moduleId);
         },
@@ -915,6 +963,7 @@ void MainComponent::resized()
     tableMenu_.setBounds(getLocalBounds());
     invalidateTableBackground();
     invalidateDockBackground();
+    requestSceneRepaint();
     juce::Component::resized();
 }
 
@@ -1183,7 +1232,7 @@ MainComponent::getOrCreateTempoPresetList(const std::string& moduleId)
 
             scene_.SetModuleParameter(moduleId, "tempo", bpm_);
 
-            repaintWithRateLimit();
+            requestSceneRepaint();
         });
 
     soundtable::ui::TextScrollList* raw = list.get();

@@ -34,6 +34,8 @@ InteractionSystem::InteractionSystem(MainComponent& owner) noexcept
 
 void InteractionSystem::handlePointerDown(const PointerEvent& event)
 {
+    // Queue damage even when an interaction returns before the end of its handler.
+    owner_.requestSceneRepaint();
     const auto bounds = owner_.getLocalBounds().toFloat();
     const float radius = 30.0F;
     const bool isRightClick = event.isRightButton;
@@ -185,7 +187,6 @@ void InteractionSystem::handlePointerDown(const PointerEvent& event)
                     }
                 }
 
-                owner_.repaintWithRateLimit();
                 return;
             }
 
@@ -254,7 +255,6 @@ void InteractionSystem::handlePointerDown(const PointerEvent& event)
                     owner_.updateOscillatorSustainFromEnvelope(
                         panelState.moduleId);
 
-                    owner_.repaintWithRateLimit();
                     return;
                 }
 
@@ -310,7 +310,6 @@ void InteractionSystem::handlePointerDown(const PointerEvent& event)
                         panelState.moduleId,
                         bar};
 
-                    owner_.repaintWithRateLimit();
                     return;
                 }
             }
@@ -446,8 +445,6 @@ void InteractionSystem::handlePointerDown(const PointerEvent& event)
             }
         }
     }
-
-    owner_.repaintWithRateLimit();
 
     owner_.draggedObjectId_.reset();
     owner_.sideControlObjectId_ = 0;
@@ -917,7 +914,6 @@ void InteractionSystem::handlePointerDown(const PointerEvent& event)
                 }
             }
 
-            owner_.repaintWithRateLimit();
             return;
         }
 
@@ -960,7 +956,6 @@ void InteractionSystem::handlePointerDown(const PointerEvent& event)
                                           value);
             }
 
-            owner_.repaintWithRateLimit();
             return;
         }
 
@@ -996,7 +991,6 @@ void InteractionSystem::handlePointerDown(const PointerEvent& event)
                     owner_.modeControlObjectId_ = 0;
                     owner_.modeDragActive_ = false;
                     owner_.modeDragProgress_ = 0.0F;
-                    owner_.repaintWithRateLimit();
                     return;
                 }
 
@@ -1007,7 +1001,6 @@ void InteractionSystem::handlePointerDown(const PointerEvent& event)
                 owner_.modeDragStartLocal_ = click;
                 owner_.modeSelection_ = MainComponent::ModeSelectionState{};
                 owner_.modeSelection_.moduleId = object.logical_id();
-                owner_.repaintWithRateLimit();
                 return;
             }
         }
@@ -1207,7 +1200,6 @@ void InteractionSystem::handlePointerDown(const PointerEvent& event)
                     isCurrentlyMuted,
                     owner_.connectionMuteKey(conn)};
 
-                owner_.repaintWithRateLimit();
                 return;
             }
         }
@@ -1274,7 +1266,6 @@ void InteractionSystem::handlePointerDown(const PointerEvent& event)
                     {}
                 };
 
-                owner_.repaintWithRateLimit();
                 return;
             }
         }
@@ -1309,6 +1300,7 @@ void InteractionSystem::handlePointerDown(const PointerEvent& event)
 
 void InteractionSystem::handlePointerDrag(const PointerEvent& event)
 {
+    owner_.requestSceneRepaint();
     const auto bounds = owner_.getLocalBounds().toFloat();
 
     const juce::Point<float> position = event.position;
@@ -1451,7 +1443,6 @@ void InteractionSystem::handlePointerDrag(const PointerEvent& event)
                 const float localY =
                     localPos.y - contentBounds.getY();
                 list->dragPointerTo(localY);
-                owner_.repaintWithRateLimit();
                 return;
             }
         }
@@ -1704,7 +1695,6 @@ void InteractionSystem::handlePointerDrag(const PointerEvent& event)
                             }
                         }
 
-                        owner_.repaintWithRateLimit();
                         return;
                     }
                 }
@@ -1765,7 +1755,6 @@ void InteractionSystem::handlePointerDrag(const PointerEvent& event)
                         const float localY =
                             localPos.y - contentBounds.getY();
                         xy->dragPointerTo(localX, localY);
-                        owner_.repaintWithRateLimit();
                         return;
                     }
                 }
@@ -1853,7 +1842,6 @@ void InteractionSystem::handlePointerDrag(const PointerEvent& event)
             owner_.modeControlObjectId_ = 0;
             owner_.modeDragProgress_ = 0.0F;
 
-            owner_.repaintWithRateLimit();
             return;
         }
 
@@ -1867,7 +1855,6 @@ void InteractionSystem::handlePointerDrag(const PointerEvent& event)
 
         // Mode-drag gestures are exclusive: do not treat them as
         // cut gestures or regular drags.
-        owner_.repaintWithRateLimit();
         return;
     }
 
@@ -1986,7 +1973,6 @@ void InteractionSystem::handlePointerDrag(const PointerEvent& event)
 
                 owner_.scene_.SetModuleParameter(object.logical_id(), "tempo",
                                           owner_.bpm_);
-                owner_.repaintWithRateLimit();
                 return;
             }
 
@@ -2082,7 +2068,6 @@ void InteractionSystem::handlePointerDrag(const PointerEvent& event)
                     }
                 }
 
-                owner_.repaintWithRateLimit();
                 return;
             }
 
@@ -2109,7 +2094,6 @@ void InteractionSystem::handlePointerDrag(const PointerEvent& event)
                 owner_.scene_.SetModuleParameter(object.logical_id(),
                                           "sample", sampleValue);
                 owner_.markLoopSampleLabelActive(loopModule->id());
-                owner_.repaintWithRateLimit();
                 return;
             }
 
@@ -2150,7 +2134,6 @@ void InteractionSystem::handlePointerDrag(const PointerEvent& event)
                         object.logical_id(), "fb", clamped);
                 }
 
-                owner_.repaintWithRateLimit();
                 return;
             }
 
@@ -2170,7 +2153,6 @@ void InteractionSystem::handlePointerDrag(const PointerEvent& event)
 
             owner_.maybeRetriggerOscillatorOnFreqChange(
                 object.logical_id(), moduleForFreq);
-            owner_.repaintWithRateLimit();
             return;
         }
 
@@ -2204,7 +2186,6 @@ void InteractionSystem::handlePointerDrag(const PointerEvent& event)
                                           value);
             }
 
-            owner_.repaintWithRateLimit();
             return;
         }
     }
@@ -2305,16 +2286,12 @@ void InteractionSystem::handlePointerDrag(const PointerEvent& event)
         owner_.repaint();
         return;
     }
-
-    // NOTE: Used for drag cursor and cut cursor trail (red).
-    // Use the shared repaint rate-limit helper so that input-driven
-    // repaints respect the same 60 fps cap as timer-driven ones.
-    owner_.repaintWithRateLimit();
 }
 
 void InteractionSystem::handlePointerUp(const PointerEvent& event)
 {
     juce::ignoreUnused(event);
+    owner_.requestSceneRepaint();
 
     const auto bounds = owner_.getLocalBounds().toFloat();
     const auto& objects = owner_.scene_.objects();
@@ -2427,7 +2404,6 @@ void InteractionSystem::handlePointerUp(const PointerEvent& event)
                 const float localY =
                     localPos.y - contentBounds.getY();
                 list->endPointerAt(localY);
-                owner_.repaintWithRateLimit();
                 // Do not early-return: cut gestures and other state
                 // updates should still be processed.
             }
@@ -2501,7 +2477,6 @@ void InteractionSystem::handlePointerUp(const PointerEvent& event)
                 const float localY =
                     localPos.y - contentBounds.getY();
                 xy->endPointerAt(localX, localY);
-                owner_.repaintWithRateLimit();
                 // Do not early-return: cut gestures and other state
                 // updates should still be processed.
             }
@@ -2740,7 +2715,6 @@ void InteractionSystem::handlePointerUp(const PointerEvent& event)
                             // default alpha.
                             owner_.modeSelection_ = MainComponent::ModeSelectionState{};
                             owner_.modeDragProgress_ = 0.0F;
-                            owner_.repaintWithRateLimit();
                         }
                     }
                 }
@@ -2781,6 +2755,7 @@ void InteractionSystem::handleWheel(const WheelEvent& event)
     if (wheelDelta == 0.0F) {
         return;
     }
+    owner_.requestSceneRepaint();
 
     // -----
     // 1) Check if we are interacting with the Dock (right area).
@@ -2926,7 +2901,6 @@ void InteractionSystem::handleWheel(const WheelEvent& event)
                 }
 
                 list->handleWheelDelta(wheelDelta);
-                owner_.repaintWithRateLimit();
                 return;
             }
         }
@@ -3007,7 +2981,6 @@ void InteractionSystem::handleWheel(const WheelEvent& event)
             }
 
             list->handleWheelDelta(wheelDelta);
-            owner_.repaintWithRateLimit();
             return;
         }
     }

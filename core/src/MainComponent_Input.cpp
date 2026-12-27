@@ -98,7 +98,7 @@ void MainComponent::mouseDoubleClick(const juce::MouseEvent& event)
         }
 
         modulePanels_[panel.moduleId] = panel;
-        repaintWithRateLimit();
+        requestSceneRepaint();
         return;
     }
 

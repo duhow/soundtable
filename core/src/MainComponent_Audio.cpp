@@ -787,6 +787,7 @@ void MainComponent::updateRotationDrivenControllers(
                 juce::Time::getMillisecondCounterHiRes() / 1000.0;
 
             scene_.SetModuleParameter(module->id(), "tempo", bpm_);
+            requestSceneRepaint();
         }
 
         // 3) Rotation → global volume (master).
@@ -1625,8 +1626,10 @@ void MainComponent::timerCallback()
     const auto revision = scene_.topology_revision();
     const auto geometryRevision = scene_.geometry_revision();
     const bool topologyChanged = audioGraphRevision_ != revision;
+    const bool geometryChanged = audioGraphGeometryRevision_ != geometryRevision;
     bool activityChanged = false;
-    if (topologyChanged || audioGraphGeometryRevision_ != geometryRevision) {
+    if (topologyChanged || geometryChanged) {
+        requestSceneRepaint();
         std::size_t activeCount = 0;
         for (const auto& entry : objects) {
             const auto& object = entry.second;
@@ -1723,7 +1726,5 @@ void MainComponent::timerCallback()
 
     updateSequencerAndPulses(graphEdges, dt);
 
-    // Paint every frame at a capped 60 Hz so pulsating visuals and
-    // waveforms remain fluid even when the scene is otherwise idle.
-    repaintWithRateLimit();
+    updateSceneRepaint(nowSeconds);
 }
