@@ -1,4 +1,5 @@
 #include "OscSender.h"
+#include "core/SoundtableOscProtocol.h"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -69,8 +70,6 @@ bool OscSender::sendObject(const std::int32_t trackingId,
         return false;
     }
 
-    // Address: /soundtable/object
-    // Type tags: ",isfff" (int32, string, float, float, float)
     const auto message = buildSoundtableObject(trackingId, logicalId, x, y,
                                            angleDegrees);
     return send(message);
@@ -82,8 +81,6 @@ bool OscSender::sendRemove(const std::int32_t trackingId)
         return false;
     }
 
-    // Address: /soundtable/remove
-    // Type tags: ",i" (int32)
     const auto message = buildSoundtableRemove(trackingId);
     return send(message);
 }
@@ -138,8 +135,8 @@ OscSender::Message OscSender::buildSoundtableObject(
     std::string buffer;
     buffer.reserve(128);
 
-    appendPaddedString("/soundtable/object", buffer);
-    appendPaddedString(",isfff", buffer);
+    appendPaddedString(soundtable::osc::kObjectAddress, buffer);
+    appendPaddedString(soundtable::osc::kObjectTypeTags, buffer);
 
     appendInt32(trackingId, buffer);
     appendPaddedString(logicalId, buffer);
@@ -156,8 +153,8 @@ OscSender::Message OscSender::buildSoundtableRemove(
     std::string buffer;
     buffer.reserve(64);
 
-    appendPaddedString("/soundtable/remove", buffer);
-    appendPaddedString(",i", buffer);
+    appendPaddedString(soundtable::osc::kRemoveAddress, buffer);
+    appendPaddedString(soundtable::osc::kRemoveTypeTags, buffer);
     appendInt32(trackingId, buffer);
 
     return buffer;

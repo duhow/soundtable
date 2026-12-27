@@ -10,15 +10,7 @@
 #include "core/Scene.h"
 
 // Simple OSC-based bridge to update the Scene from tracking messages.
-// For now this uses a very small custom protocol:
-//   - /soundtable/object  (int32 trackingId, string logicalId,
-//                      float x, float y, float angleDegrees)
-//       => upsert ObjectInstance in the Scene. The incoming angle is
-//          expressed in degrees in the range [0, 360] and is converted
-//          internally to radians for the Scene model.
-//   - /soundtable/remove  (int32 trackingId)
-//       => return the tracked module to the dock
-//
+// The custom wire protocol is defined in core/SoundtableOscProtocol.h.
 // This receiver also supports standard OSC bundles as used by
 // reacTIVision and TUIO Simulator. Incoming bundles are recursively
 // flattened so that each contained OSC message is dispatched through

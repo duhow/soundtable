@@ -55,10 +55,7 @@ public:
     // this falls back to sending it as a plain OSC message.
     bool sendBundle(const std::vector<Message>& messages);
 
-    // Sends a /soundtable/object message with the given tracking id,
-    // logical id, normalised position and angle in DEGREES
-    // (range [0, 360]). The core converts this to radians when
-    // populating ObjectInstance.
+    // See core/SoundtableOscProtocol.h for the shared Object and Remove contract.
     bool sendObject(std::int32_t trackingId,
                     const std::string& logicalId,
                     float x,

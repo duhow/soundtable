@@ -2,6 +2,8 @@
 
 #include <utility>
 
+#include "core/SoundtableOscProtocol.h"
+
 namespace {
 constexpr int kDefaultPort = 3333;  // Aligned with common TUIO setups.
 
@@ -98,9 +100,9 @@ void TrackingOscReceiver::oscMessageReceived(const juce::OSCMessage& message)
         notifyActivity(ActivityKind::kTuio);
     }
 
-    if (address == "/soundtable/object") {
+    if (address == soundtable::osc::kObjectAddress) {
         handleObjectMessage(message);
-    } else if (address == "/soundtable/remove") {
+    } else if (address == soundtable::osc::kRemoveAddress) {
         handleRemoveMessage(message);
     } else if (address == "/tuio/hello") {
         handleTuioHelloMessage(message);
@@ -133,9 +135,7 @@ void TrackingOscReceiver::oscBundleReceived(const juce::OSCBundle& bundle)
 
 void TrackingOscReceiver::handleObjectMessage(const juce::OSCMessage& message)
 {
-    // Expected: int32 trackingId, string logicalId, float x, float y,
-    // float angleDegrees.
-    if (message.size() < 5) {
+    if (message.size() < soundtable::osc::kObjectArgumentCount) {
         writeDebugLog(message, "invalid argument count");
         return;
     }
@@ -170,8 +170,8 @@ void TrackingOscReceiver::handleObjectMessage(const juce::OSCMessage& message)
 
 void TrackingOscReceiver::handleRemoveMessage(const juce::OSCMessage& message)
 {
-    // Expected: int32 trackingId.
-    if (message.size() < 1 || !message[0].isInt32()) {
+    if (message.size() < soundtable::osc::kRemoveArgumentCount ||
+        !message[0].isInt32()) {
         writeDebugLog(message, "invalid arguments");
         return;
     }
