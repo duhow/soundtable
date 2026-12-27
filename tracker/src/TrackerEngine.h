@@ -61,6 +61,9 @@ private:
     int frameWidth_{};
     int frameHeight_{};
     TrackedObjectList lastObjects_;
+    cv::Mat grayScratch_;
+    cv::Mat resizedScratch_;
+    cv::Mat binaryScratch_;
 
     bool amoebaInitialised_{};
     Segmenter segmenter_{};

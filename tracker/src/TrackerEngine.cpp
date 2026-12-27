@@ -146,21 +146,19 @@ TrackedObjectList TrackerEngine::processFrameInternal(const cv::Mat& frame, cv::
         return result;
     }
 
-    cv::Mat gray;
+    const cv::Mat* gray = &frame;
     if (frame.channels() == 3) {
-        cv::cvtColor(frame, gray, cv::COLOR_BGR2GRAY);
-    } else {
-        gray = frame;
+        cv::cvtColor(frame, grayScratch_, cv::COLOR_BGR2GRAY);
+        gray = &grayScratch_;
     }
 
-    cv::Mat resized;
-    if (gray.cols != frameWidth_ || gray.rows != frameHeight_) {
-        cv::resize(gray, resized, cv::Size(frameWidth_, frameHeight_));
-    } else {
-        resized = gray;
+    const cv::Mat* resized = gray;
+    if (gray->cols != frameWidth_ || gray->rows != frameHeight_) {
+        cv::resize(*gray, resizedScratch_, cv::Size(frameWidth_, frameHeight_));
+        resized = &resizedScratch_;
     }
 
-    cv::Mat binary;
+    auto& binary = binaryScratch_;
     auto detectWithBinary = [&](const cv::Mat& bin) -> TrackedObjectList {
         if (debugFrame != nullptr) {
             bin.copyTo(*debugFrame);
@@ -168,20 +166,29 @@ TrackedObjectList TrackerEngine::processFrameInternal(const cv::Mat& frame, cv::
         return detectAmoebaFiducials(bin);
     };
 
+    bool hasOtsuThreshold = false;
+    double otsuThreshold = 0.0;
     auto runFilter = [&](ThresholdFilter filter) -> TrackedObjectList {
         switch (filter) {
         case ThresholdFilter::OtsuBinary:
-            cv::threshold(resized, binary, 0.0, 255.0, cv::THRESH_BINARY | cv::THRESH_OTSU);
+            otsuThreshold = cv::threshold(
+                *resized, binary, 0.0, 255.0, cv::THRESH_BINARY | cv::THRESH_OTSU);
+            // A caller can supply a debug destination that aliases the input.
+            hasOtsuThreshold = debugFrame == nullptr;
             return detectWithBinary(binary);
         case ThresholdFilter::OtsuBinaryInv:
-            cv::threshold(resized, binary, 0.0, 255.0, cv::THRESH_BINARY_INV | cv::THRESH_OTSU);
+            if (hasOtsuThreshold) {
+                cv::threshold(*resized, binary, otsuThreshold, 255.0, cv::THRESH_BINARY_INV);
+            } else {
+                cv::threshold(*resized, binary, 0.0, 255.0, cv::THRESH_BINARY_INV | cv::THRESH_OTSU);
+            }
             return detectWithBinary(binary);
         case ThresholdFilter::AdaptiveBinary:
-            cv::adaptiveThreshold(resized, binary, 255.0, cv::ADAPTIVE_THRESH_MEAN_C,
+            cv::adaptiveThreshold(*resized, binary, 255.0, cv::ADAPTIVE_THRESH_MEAN_C,
                                   cv::THRESH_BINARY, 21, 5.0);
             return detectWithBinary(binary);
         case ThresholdFilter::AdaptiveBinaryInv:
-            cv::adaptiveThreshold(resized, binary, 255.0, cv::ADAPTIVE_THRESH_MEAN_C,
+            cv::adaptiveThreshold(*resized, binary, 255.0, cv::ADAPTIVE_THRESH_MEAN_C,
                                   cv::THRESH_BINARY_INV, 21, 5.0);
             return detectWithBinary(binary);
         }
