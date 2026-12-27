@@ -1,5 +1,11 @@
 #pragma once
 
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
 #include <juce_gui_extra/juce_gui_extra.h>
 
 class MainComponent;
@@ -44,6 +50,13 @@ public:
 
 private:
     MainComponent& owner_;
+
+    // Cache identities only. Positions and eligibility are evaluated on every
+    // drag event, since the table layout can change during a gesture.
+    std::optional<std::uint64_t> cutGeometryRevision_;
+    std::optional<std::uint64_t> cutTopologyRevision_;
+    std::unordered_map<std::string, std::int64_t> cutObjectIds_;
+    std::vector<std::string> cutConnectionKeys_;
 };
 
 }  // namespace soundtable::ui

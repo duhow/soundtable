@@ -36,6 +36,8 @@ void InteractionSystem::handlePointerDown(const PointerEvent& event)
 {
     // Queue damage even when an interaction returns before the end of its handler.
     owner_.requestSceneRepaint();
+    cutGeometryRevision_.reset();
+    cutTopologyRevision_.reset();
     const auto bounds = owner_.getLocalBounds().toFloat();
     const float radius = 30.0F;
     const bool isRightClick = event.isRightButton;
@@ -1511,8 +1513,26 @@ void InteractionSystem::handlePointerDrag(const PointerEvent& event)
                 }
             }
 
+            const auto geometryRevision = owner_.scene_.geometry_revision();
+            if (cutGeometryRevision_ != geometryRevision) {
+                cutObjectIds_ = owner_.buildGeometryCache().moduleToObjectId;
+                cutGeometryRevision_ = geometryRevision;
+            }
+
+            const auto& connections = owner_.scene_.connections();
+            const auto topologyRevision = owner_.scene_.topology_revision();
+            if (cutTopologyRevision_ != topologyRevision) {
+                cutConnectionKeys_.clear();
+                cutConnectionKeys_.reserve(connections.size());
+                for (const auto& conn : connections) {
+                    cutConnectionKeys_.push_back(makeConnectionKey(conn));
+                }
+                cutTopologyRevision_ = topologyRevision;
+            }
+
             // Check intersections with module-to-module connections.
-            for (const auto& conn : owner_.scene_.connections()) {
+            for (std::size_t edge = 0; edge < connections.size(); ++edge) {
+                const auto& conn = connections[edge];
                 // Skip explicit connections that target the
                 // invisible Output/master (id MASTER_OUTPUT_ID).
                 // Cutting the objectcentre radial already toggles
@@ -1524,18 +1544,13 @@ void InteractionSystem::handlePointerDrag(const PointerEvent& event)
                     continue;
                 }
 
-                const auto fromIt = std::find_if(
-                    objects.begin(), objects.end(),
-                    [&conn](const auto& pair) {
-                        return pair.second.logical_id() ==
-                               conn.from_module_id;
-                    });
-                const auto toIt = std::find_if(
-                    objects.begin(), objects.end(),
-                    [&conn](const auto& pair) {
-                        return pair.second.logical_id() ==
-                               conn.to_module_id;
-                    });
+                const auto fromId = cutObjectIds_.find(conn.from_module_id);
+                const auto toId = cutObjectIds_.find(conn.to_module_id);
+                if (fromId == cutObjectIds_.end() || toId == cutObjectIds_.end()) {
+                    continue;
+                }
+                const auto fromIt = objects.find(fromId->second);
+                const auto toIt = objects.find(toId->second);
                 if (fromIt == objects.end() || toIt == objects.end()) {
                     continue;
                 }
@@ -1559,7 +1574,7 @@ void InteractionSystem::handlePointerDrag(const PointerEvent& event)
                 const auto tx = toPos.x;
                 const auto ty = toPos.y;
 
-                const std::string key = makeConnectionKey(conn);
+                const std::string& key = cutConnectionKeys_[edge];
 
                 // Check intersection with the latest segment.
                 const bool intersects = lineSegmentsIntersect(
