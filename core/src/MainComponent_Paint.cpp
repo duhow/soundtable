@@ -22,6 +22,73 @@ namespace {
 constexpr int kWaveformPoints = 512;
 constexpr float kWaveformAmplitudeScale = 15.0F;
 
+struct WaveformLinePainter {
+    juce::Graphics& g;
+    juce::Path& path;
+
+    void operator()(const juce::Point<float>& start, const juce::Point<float>& end,
+                    float amplitude, float thickness, const float* samples,
+                    int numSamples, float normalisation, int segments,
+                    bool tiled) const
+    {
+        const auto delta = end - start;
+        const float length = std::sqrt(delta.x * delta.x + delta.y * delta.y);
+        if (length <= 0.0F) {
+            return;
+        }
+
+        const juce::Point<float> tangent{delta.x / length, delta.y / length};
+        const juce::Point<float> normal{-tangent.y, tangent.x};
+        // For a periodic source, keep the same sample spacing in pixels
+        // regardless of the connection length.
+        constexpr float kSamplesPerPixel = 0.8F;
+        constexpr float kFadeSpan = 0.08F;
+        path.clear();
+        for (int i = 0; i <= segments; ++i) {
+            const float t = static_cast<float>(i) / static_cast<float>(segments);
+            const float baseX = start.x + delta.x * t;
+            const float baseY = start.y + delta.y * t;
+            float sampleValue = 0.0F;
+            if (samples != nullptr && numSamples > 0) {
+                int sampleIndex;
+                if (tiled) {
+                    const float distanceAlongLine = t * length;
+                    const float samplePos = distanceAlongLine * kSamplesPerPixel;
+                    const int wrappedIndex = static_cast<int>(samplePos) % numSamples;
+                    sampleIndex = wrappedIndex >= 0 ? wrappedIndex : wrappedIndex + numSamples;
+                } else {
+                    // Nonperiodic snapshots show one contiguous history window.
+                    const float samplePos = t * static_cast<float>(numSamples - 1);
+                    sampleIndex = std::clamp(static_cast<int>(samplePos), 0, numSamples - 1);
+                }
+                sampleValue = samples[sampleIndex];
+            }
+            if (normalisation > 0.0F) {
+                sampleValue *= normalisation;
+            }
+
+            float taper = 1.0F;
+            if (t < kFadeSpan) {
+                taper = juce::jlimit(0.0F, 1.0F, t / kFadeSpan);
+            } else if (t > 1.0F - kFadeSpan) {
+                taper = juce::jlimit(0.0F, 1.0F, (1.0F - t) / kFadeSpan);
+            }
+
+            const float displacement = amplitude * sampleValue * taper;
+            const juce::Point<float> offset{normal.x * displacement, normal.y * displacement};
+            const float x = baseX + offset.x;
+            const float y = baseY + offset.y;
+            if (i == 0) {
+                path.startNewSubPath(x, y);
+            } else {
+                path.lineTo(x, y);
+            }
+        }
+
+        g.strokePath(path, juce::PathStrokeType(thickness));
+    }
+};
+
 void paintSerialConnection(
     juce::Graphics& g, const AudioEngine& engine, const std::string& sourceId,
     const juce::Point<float> start, const juce::Point<float> end,
@@ -360,106 +427,7 @@ void MainComponent::paint(juce::Graphics& g)
         return 1.0F;
     };
 
-    auto drawWaveformOnLine = [&g](const juce::Point<float>& start,
-                                   const juce::Point<float>& end,
-                                   float amplitude, float thickness,
-                                   const float* samples, int numSamples,
-                                   float normalisation, int segments,
-                                   bool tiled) {
-        const juce::Point<float> delta = end - start;
-        const float length =
-            std::sqrt(delta.x * delta.x + delta.y * delta.y);
-        if (length <= 0.0F) {
-            return;
-        }
-
-        const juce::Point<float> tangent{delta.x / length,
-                                          delta.y / length};
-        const juce::Point<float> normal{-tangent.y, tangent.x};
-
-        // Use a distance-based mapping from screen-space (pixels along
-        // the line) to the waveform snapshot so that the visual pattern
-        // (e.g. a saw wave shape) remains consistent regardless of the
-        // physical length of the connection. A constant number of
-        // samples per pixel avoids the "stretching/compressing" effect
-        // observed when mapping the whole line [0,1] to the whole
-        // buffer [0,numSamples).
-        constexpr float kSamplesPerPixel = 0.8F;
-
-        juce::Path path;
-        for (int i = 0; i <= segments; ++i) {
-            const float t = static_cast<float>(i) /
-                            static_cast<float>(segments);
-            const float baseX = start.x + delta.x * t;
-            const float baseY = start.y + delta.y * t;
-            int sampleIndex = 0;
-            if (samples != nullptr && numSamples > 0) {
-                if (tiled) {
-                    const float distanceAlongLine = t * length;
-                    const float samplePos =
-                        distanceAlongLine * kSamplesPerPixel;
-                    const int wrappedIndex =
-                        static_cast<int>(samplePos) % numSamples;
-                    sampleIndex = wrappedIndex >= 0
-                                       ? wrappedIndex
-                                       : wrappedIndex + numSamples;
-                } else {
-                    // For non-tiled sources (e.g. Sampleplay
-                    // SoundFont output), map the entire buffer
-                    // once along the line so that the visual
-                    // curve reflects a contiguous window of audio
-                    // history instead of a repeated period.
-                    const float samplePos =
-                        t * static_cast<float>(numSamples - 1);
-                    int idx = static_cast<int>(samplePos);
-                    if (idx < 0) {
-                        idx = 0;
-                    } else if (idx >= numSamples) {
-                        idx = numSamples - 1;
-                    }
-                    sampleIndex = idx;
-                }
-            }
-
-            float sampleValue =
-                (samples != nullptr && numSamples > 0)
-                    ? samples[sampleIndex]
-                    : 0.0F;
-            if (normalisation > 0.0F) {
-                sampleValue *= normalisation;
-            }
-
-            // Apply a simple fade towards both ends of the line so
-            // that the waveform visually tapers near its start and
-            // end instead of stopping abruptly. The central section
-            // (≈84% de la longitud) mantiene la amplitud completa.
-            float taper = 1.0F;
-            constexpr float kFadeSpan = 0.08F;  // ~8% at each side
-            if (t < kFadeSpan) {
-                const float u = t / kFadeSpan;
-                taper = juce::jlimit(0.0F, 1.0F, u);
-            } else if (t > 1.0F - kFadeSpan) {
-                const float u = (1.0F - t) / kFadeSpan;
-                taper = juce::jlimit(0.0F, 1.0F, u);
-            }
-
-            const float displacement = amplitude * sampleValue * taper;
-            const juce::Point<float> offset{normal.x * displacement,
-                                            normal.y * displacement};
-            const float x = baseX + offset.x;
-            const float y = baseY + offset.y;
-            if (i == 0) {
-                path.startNewSubPath(x, y);
-            } else {
-                path.lineTo(x, y);
-            }
-        }
-
-        g.strokePath(path, juce::PathStrokeType(thickness));
-    };
-
-    // drawWaveformOnLine already handles all current use cases.
-    // Keep the implementation minimal until we need curved paths.
+    const WaveformLinePainter drawWaveformOnLine{g, waveformPathScratch_};
 
     const GeometryCache geometry = buildGeometryCache();
     const auto& moduleToObjectId = geometry.moduleToObjectId;
@@ -1846,7 +1814,7 @@ void MainComponent::paintModuleConnections(
     juce::Graphics& g,
     const juce::Rectangle<float>& bounds,
     juce::Point<float> centre,
-    const void* visualFrameState) const
+    const void* visualFrameState)
 {
     juce::ignoreUnused(centre);
 
@@ -1934,87 +1902,7 @@ void MainComponent::paintModuleConnections(
         return 1.0F;
     };
 
-    auto drawWaveformOnLine = [&g](const juce::Point<float>& start,
-                                   const juce::Point<float>& end,
-                                   float amplitude, float thickness,
-                                   const float* samples, int numSamples,
-                                   float normalisation, int segments,
-                                   bool tiled) {
-        const juce::Point<float> delta = end - start;
-        const float length =
-            std::sqrt(delta.x * delta.x + delta.y * delta.y);
-        if (length <= 0.0F) {
-            return;
-        }
-
-        const juce::Point<float> tangent{delta.x / length,
-                                          delta.y / length};
-        const juce::Point<float> normal{-tangent.y, tangent.x};
-
-        constexpr float kSamplesPerPixel = 0.8F;
-
-        juce::Path path;
-        for (int i = 0; i <= segments; ++i) {
-            const float t = static_cast<float>(i) /
-                            static_cast<float>(segments);
-            const float baseX = start.x + delta.x * t;
-            const float baseY = start.y + delta.y * t;
-            int sampleIndex = 0;
-            if (samples != nullptr && numSamples > 0) {
-                if (tiled) {
-                    const float distanceAlongLine = t * length;
-                    const float samplePos =
-                        distanceAlongLine * kSamplesPerPixel;
-                    const int wrappedIndex =
-                        static_cast<int>(samplePos) % numSamples;
-                    sampleIndex = wrappedIndex >= 0
-                                       ? wrappedIndex
-                                       : wrappedIndex + numSamples;
-                } else {
-                    const float samplePos =
-                        t * static_cast<float>(numSamples - 1);
-                    int idx = static_cast<int>(samplePos);
-                    if (idx < 0) {
-                        idx = 0;
-                    } else if (idx >= numSamples) {
-                        idx = numSamples - 1;
-                    }
-                    sampleIndex = idx;
-                }
-            }
-
-            float sampleValue =
-                (samples != nullptr && numSamples > 0)
-                    ? samples[sampleIndex]
-                    : 0.0F;
-            if (normalisation > 0.0F) {
-                sampleValue *= normalisation;
-            }
-
-            float taper = 1.0F;
-            constexpr float kFadeSpan = 0.08F;
-            if (t < kFadeSpan) {
-                const float u = t / kFadeSpan;
-                taper = juce::jlimit(0.0F, 1.0F, u);
-            } else if (t > 1.0F - kFadeSpan) {
-                const float u = (1.0F - t) / kFadeSpan;
-                taper = juce::jlimit(0.0F, 1.0F, u);
-            }
-
-            const float displacement = amplitude * sampleValue * taper;
-            const juce::Point<float> offset{normal.x * displacement,
-                                            normal.y * displacement};
-            const float x = baseX + offset.x;
-            const float y = baseY + offset.y;
-            if (i == 0) {
-                path.startNewSubPath(x, y);
-            } else {
-                path.lineTo(x, y);
-            }
-        }
-
-        g.strokePath(path, juce::PathStrokeType(thickness));
-    };
+    const WaveformLinePainter drawWaveformOnLine{g, waveformPathScratch_};
 
     AudioFrameState audioFrame = computeAudioFrameState(audioEngine_);
     audioFrame.modulesWithActiveAudio = &modulesWithActiveAudio_;

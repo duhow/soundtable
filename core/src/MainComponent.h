@@ -104,7 +104,9 @@ private:
     void paintModuleConnections(juce::Graphics& g,
                                 const juce::Rectangle<float>& bounds,
                                 juce::Point<float> centre,
-                                const void* visualFrameState) const;
+                                const void* visualFrameState);
+
+    juce::Path waveformPathScratch_;
 
     [[nodiscard]] bool isInsideMusicArea(
         const soundtable::ObjectInstance& obj) const;
