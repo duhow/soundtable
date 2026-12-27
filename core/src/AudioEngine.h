@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -718,6 +719,11 @@ private:
         LoopPlayback playback;
         double attackSeconds{0.0};
         double releaseSeconds{0.0};
+        std::uint64_t moduleHash{0};
+        // Recomputed from the adopted routing and bus targets each block.
+        std::optional<std::size_t> serialNodeIndex;
+        bool sendsToDelay{false};
+        bool sendsToReverb{false};
     };
 
     using RenderLoops = std::unordered_map<std::string, RenderLoop>;

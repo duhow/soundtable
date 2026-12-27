@@ -599,31 +599,23 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
     const bool reverbTargetsLoop =
         reverbBusActive && (reverbLoopTargetCount > 0 || reverbTargetsFilteredLoop);
 
-    auto loopMatchesDelay = [&](const std::string& moduleId) -> bool {
-        if (!delayTargetsLoop) {
-            return false;
-        }
-        const std::uint64_t hash = soundtable::HashModuleId(moduleId);
-        for (int i = 0; i < delayLoopTargetCount; ++i) {
-            if (delayLoopHashes[static_cast<std::size_t>(i)] == hash) {
-                return true;
+    if (loopSnapshot != nullptr) {
+        const auto delayTargetsEnd = delayLoopHashes.begin() + delayLoopTargetCount;
+        const auto reverbTargetsEnd = reverbLoopHashes.begin() + reverbLoopTargetCount;
+        for (auto& [loopModuleId, loop] : *loopSnapshot) {
+            loop.serialNodeIndex.reset();
+            if (serial != nullptr) {
+                if (const auto source = serial->indices.find(loopModuleId);
+                    source != serial->indices.end()) {
+                    loop.serialNodeIndex = source->second;
+                }
             }
+            loop.sendsToDelay = delayTargetsLoop &&
+                std::find(delayLoopHashes.begin(), delayTargetsEnd, loop.moduleHash) != delayTargetsEnd;
+            loop.sendsToReverb = reverbTargetsLoop &&
+                std::find(reverbLoopHashes.begin(), reverbTargetsEnd, loop.moduleHash) != reverbTargetsEnd;
         }
-        return false;
-    };
-
-    auto loopMatchesReverb = [&](const std::string& moduleId) -> bool {
-        if (!reverbTargetsLoop) {
-            return false;
-        }
-        const std::uint64_t hash = soundtable::HashModuleId(moduleId);
-        for (int i = 0; i < reverbLoopTargetCount; ++i) {
-            if (reverbLoopHashes[static_cast<std::size_t>(i)] == hash) {
-                return true;
-            }
-        }
-        return false;
-    };
+    }
 
     int delayTailSamples =
         delayTailSamplesRemaining_.load(std::memory_order_relaxed);
@@ -1683,16 +1675,16 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
         float loopReverbSumL = 0.0F;
         float loopReverbSumR = 0.0F;
         if (loopSnapshot != nullptr) {
-            for (auto& [loopModuleId, loop] : *loopSnapshot) {
+            for (auto& entry : *loopSnapshot) {
+                auto& loop = entry.second;
                 const auto rendered = renderLoopInstance(loop);
                 if (!rendered) {
                     continue;
                 }
 
                 if (serial != nullptr) {
-                    const auto source = serial->indices.find(loopModuleId);
-                    if (source != serial->indices.end()) {
-                        serialSourceSamples[source->second] += {
+                    if (loop.serialNodeIndex) {
+                        serialSourceSamples[*loop.serialNodeIndex] += {
                             rendered->leftWithGain, rendered->right * rendered->gain};
                     }
                 } else if (loop.config.params.routeThroughFilter) {
@@ -1703,11 +1695,11 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                     rightOut += rendered->right * rendered->gain;
                 }
 
-                if (delayBusActive && loopMatchesDelay(loopModuleId)) {
+                if (loop.sendsToDelay) {
                     loopDelaySumL += rendered->leftWithGain;
                     loopDelaySumR += rendered->right * rendered->gain;
                 }
-                if (reverbBusActive && loopMatchesReverb(loopModuleId)) {
+                if (loop.sendsToReverb) {
                     loopReverbSumL += rendered->leftWithGain;
                     loopReverbSumR += rendered->right * rendered->gain;
                 }
@@ -2112,6 +2104,7 @@ void AudioEngine::publishLoopChanges()
         loop.config = config;
         loop.attackSeconds = envelopeSeconds(config.params.attackMs);
         loop.releaseSeconds = envelopeSeconds(config.params.releaseMs);
+        loop.moduleHash = soundtable::HashModuleId(id);
         loop.playback.readPositions.resize(config.slots.size());
     }
     renderLoops_.publish(std::move(next));
