@@ -80,14 +80,18 @@ private:
     // circular history so that callers can write samples incrementally
     // (for example, one sample at a time from the audio callback)
     // without creating gaps in the per-voice timeline.
-    std::vector<std::atomic<int>> writeIndices_;
+    static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
+    std::vector<std::atomic<std::uint64_t>> writeIndices_;
 
     std::atomic<double> sampleRate_{44100.0};
 
     // Flattened storage: [voice][sample] laid out as a single
     // vector. Access pattern is:
     //   buffer_[voice * historySize_ + localIndex]
-    std::vector<float> buffer_;
+    // Readers can overlap a ring wrap. Atomic samples prevent a race on
+    // overwritten slots; the write index publishes complete batches.
+    static_assert(std::atomic<float>::is_always_lock_free);
+    std::vector<std::atomic<float>> buffer_;
 };
 
 }  // namespace soundtable

@@ -22,6 +22,47 @@ double envelopeSeconds(const float milliseconds) noexcept
 {
     return std::max(0.0, static_cast<double>(milliseconds) / 1000.0);
 }
+
+template <std::size_t VoiceCount>
+class WaveformBatch {
+public:
+    explicit WaveformBatch(soundtable::Voices& destination) noexcept
+        : destination_(destination)
+    {
+    }
+
+    void append(const int voice, const float sample) noexcept
+    {
+        const auto index = static_cast<std::size_t>(voice);
+        samples_[index][counts_[index]++] = sample;
+        if (counts_[index] == kBatchSize) {
+            flushVoice(index);
+        }
+    }
+
+    void flush() noexcept
+    {
+        for (std::size_t index = 0; index < VoiceCount; ++index) {
+            if (counts_[index] != 0) {
+                flushVoice(index);
+            }
+        }
+    }
+
+private:
+    static constexpr std::size_t kBatchSize = 32;
+
+    void flushVoice(const std::size_t index) noexcept
+    {
+        destination_.writeSamples(static_cast<int>(index), samples_[index].data(),
+                                  static_cast<int>(counts_[index]));
+        counts_[index] = 0;
+    }
+
+    soundtable::Voices& destination_;
+    std::array<std::array<float, kBatchSize>, VoiceCount> samples_;
+    std::array<std::size_t, VoiceCount> counts_{};
+};
 }  // namespace
 
 AudioEngine::FxBusTargets AudioEngine::FxBusState::snapshotTargets(const bool enabled) const noexcept
@@ -755,6 +796,9 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
         float gain;
     };
 
+    WaveformBatch<kMaxVoices> oscPreWaveforms(oscPreVoices_);
+    WaveformBatch<kNumVisualVoices> visualWaveforms(visualVoices_);
+
     // Advance the selected slot even when muted and keep slot changes
     // phase-locked to the transport.
     const auto renderLoopInstance =
@@ -777,9 +821,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                     wfIndex < kMaxLoopWaveforms) {
                     const int loopVoiceId =
                         kMaxVoices + wfIndex;
-                    const float zero = 0.0F;
-                    visualVoices_.writeSamples(loopVoiceId,
-                                               &zero, 1);
+                    visualWaveforms.append(loopVoiceId, 0.0F);
                 }
                 instance.lastSelectedIndexForPlayback = -1;
                 return std::nullopt;
@@ -795,9 +837,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                     wfIndex < kMaxLoopWaveforms) {
                     const int loopVoiceId =
                         kMaxVoices + wfIndex;
-                    const float zero = 0.0F;
-                    visualVoices_.writeSamples(loopVoiceId,
-                                               &zero, 1);
+                    visualWaveforms.append(loopVoiceId, 0.0F);
                 }
                 instance.lastSelectedIndexForPlayback = -1;
                 return std::nullopt;
@@ -1013,11 +1053,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                 wfIndex < kMaxLoopWaveforms) {
                 const int loopVoiceId =
                     kMaxVoices + wfIndex;
-                const float loopVisualSample =
-                    monoWithGain;
-                visualVoices_.writeSamples(loopVoiceId,
-                                            &loopVisualSample,
-                                            1);
+                visualWaveforms.append(loopVoiceId, monoWithGain);
             }
 
             pos += step;
@@ -1488,14 +1524,14 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                     static_cast<float>(levelForMix * envAmp) * s;
 
                 // Pre-filter visual history for Oscillator voices.
-                oscPreVoices_.writeSamples(v, &voiceSamplePre, 1);
+                oscPreWaveforms.append(v, voiceSamplePre);
 
                 // Post-filter visual history for Oscillator voices
                 // in the unified container. Voice ids
                 // [0, kMaxVoices) are reserved for oscillator
                 // voices; Loop modules and other producers are
                 // placed after that range.
-                visualVoices_.writeSamples(v, &voiceSamplePost, 1);
+                visualWaveforms.append(v, voiceSamplePost);
 
                 std::uint32_t voiceBit = 0u;
                 if (v >= 0 && v < 32) {
@@ -1546,15 +1582,12 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
             oscMixedLeft = juce::jlimit(-0.9F, 0.9F, oscMixedLeft);
             oscMixedRight = juce::jlimit(-0.9F, 0.9F, oscMixedRight);
 
-            const float sampleplayMonoRaw = rawSampleplayL;
-
             // Mirror the global Sampleplay mono path into a
             // dedicated visual voice so that Sampleplay-based
             // modules have a stable waveform source in the unified
             // Voices container. Per-module Sampleplay visuals will
             // map onto this shared voice in later phases.
-            visualVoices_.writeSamples(kVisualVoiceIdSampleplayRaw,
-                                       &sampleplayMonoRaw, 1);
+            visualWaveforms.append(kVisualVoiceIdSampleplayRaw, rawSampleplayL);
 
             float sampleplayDelayWetL = 0.0F;
             float sampleplayDelayWetR = 0.0F;
@@ -1621,14 +1654,11 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                       sampleplayDelayWetL + sampleplayReverbWetL;
             rightOut = (sampleplayMixToMaster ? sampleplayDryR : 0.0F) +
                        sampleplayDelayWetR + sampleplayReverbWetR;
-            const float sampleplayMonoRaw = rawSampleplayL;
-
             // Mirror the global Sampleplay mono path into the
             // dedicated visual voice even in scenes without active
             // oscillator voices so that Sampleplay-only patches have
             // a consistent waveform history in the Voices container.
-            visualVoices_.writeSamples(kVisualVoiceIdSampleplayRaw,
-                                       &sampleplayMonoRaw, 1);
+            visualWaveforms.append(kVisualVoiceIdSampleplayRaw, rawSampleplayL);
         }
 
         float loopMixedL = 0.0F;
@@ -1691,8 +1721,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
         // visual voice. This represents the signal leaving the
         // Loop → Filter chain and will be used by FX/module
         // visuals where Loop audio is upstream.
-        visualVoices_.writeSamples(kVisualVoiceIdLoopBus,
-                                   &loopFilteredL, 1);
+        visualWaveforms.append(kVisualVoiceIdLoopBus, loopFilteredL);
 
         if (filteredLoopsMixToMaster) {
             leftOut += loopFilteredL;
@@ -1751,6 +1780,9 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
             }
         }
     }
+
+    oscPreWaveforms.flush();
+    visualWaveforms.flush();
 
     delayTailSamplesRemaining_.store(delayTailSamples,
                                      std::memory_order_relaxed);

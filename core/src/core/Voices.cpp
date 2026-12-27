@@ -10,10 +10,7 @@ Voices::Voices(const int maxVoices, const int historySize) noexcept
       writeIndices_(static_cast<std::size_t>(
           maxVoices_ > 0 ? maxVoices_ : 0)),
       buffer_(static_cast<std::size_t>(
-          (maxVoices_ > 0 && historySize_ > 0)
-              ? (maxVoices_ * historySize_)
-              : 0),
-              0.0F)
+          maxVoices_) * static_cast<std::size_t>(historySize_))
 {
 }
 
@@ -25,11 +22,13 @@ void Voices::setSampleRate(const double sampleRate) noexcept
 
 void Voices::reset() noexcept
 {
+    for (auto& sample : buffer_) {
+        sample.store(0.0F, std::memory_order_relaxed);
+    }
     for (int v = 0; v < maxVoices_; ++v) {
         writeIndices_[static_cast<std::size_t>(v)].store(
-            0, std::memory_order_relaxed);
+            0, std::memory_order_release);
     }
-    std::fill(buffer_.begin(), buffer_.end(), 0.0F);
 }
 
 void Voices::writeSamples(const VoiceId voice,
@@ -42,25 +41,21 @@ void Voices::writeSamples(const VoiceId voice,
         return;
     }
 
-    const int historySize = historySize_;
-
-    const std::size_t voiceIdx =
-        static_cast<std::size_t>(voice);
-    const int baseWrite = writeIndices_[voiceIdx].fetch_add(
-        numSamples, std::memory_order_relaxed);
-
-    const std::size_t voiceOffset =
-        static_cast<std::size_t>(voice) *
-        static_cast<std::size_t>(historySize);
+    const auto historySize = static_cast<std::size_t>(historySize_);
+    const auto voiceIdx = static_cast<std::size_t>(voice);
+    auto& writeIndex = writeIndices_[voiceIdx];
+    const auto baseWrite = writeIndex.load(std::memory_order_relaxed);
+    const std::size_t voiceOffset = voiceIdx * historySize;
+    auto localIndex = static_cast<std::size_t>(baseWrite % historySize);
 
     for (int i = 0; i < numSamples; ++i) {
-        const int globalIndex = baseWrite + i;
-        const int localIndex =
-            historySize > 0 ? (globalIndex % historySize) : 0;
-        const std::size_t idx = voiceOffset +
-                                static_cast<std::size_t>(localIndex);
-        buffer_[idx] = mono[i];
+        buffer_[voiceOffset + localIndex].store(mono[i], std::memory_order_relaxed);
+        if (++localIndex == historySize) {
+            localIndex = 0;
+        }
     }
+    writeIndex.store(baseWrite + static_cast<std::uint64_t>(numSamples),
+                     std::memory_order_release);
 }
 
 void Voices::getSnapshot(const VoiceId voice,
@@ -77,10 +72,9 @@ void Voices::getSnapshot(const VoiceId voice,
     const int historySize = historySize_;
     const std::size_t voiceIdx =
         static_cast<std::size_t>(voice);
-    const int writeIdx = writeIndices_[voiceIdx].load(
-        std::memory_order_relaxed);
-    const int availableSamples =
-        std::min(historySize, std::max(writeIdx, 0));
+    const auto writeIdx = writeIndices_[voiceIdx].load(std::memory_order_acquire);
+    const int availableSamples = static_cast<int>(
+        std::min(writeIdx, static_cast<std::uint64_t>(historySize)));
 
     if (availableSamples <= 0) {
         std::fill(dst, dst + numPoints, 0.0F);
@@ -98,8 +92,9 @@ void Voices::getSnapshot(const VoiceId voice,
     int windowSamples = static_cast<int>(window * srSafe);
     windowSamples = std::max(1, std::min(windowSamples, availableSamples));
 
-    const int startIndex =
-        (writeIdx - windowSamples + historySize * 4) % historySize;
+    const int startIndex = static_cast<int>(
+        (writeIdx - static_cast<std::uint64_t>(windowSamples)) %
+        static_cast<std::uint64_t>(historySize));
 
     const int points = std::min(numPoints, windowSamples);
     const float denom = static_cast<float>(
@@ -117,7 +112,7 @@ void Voices::getSnapshot(const VoiceId voice,
             (startIndex + offset + historySize) % historySize;
         const std::size_t idx = voiceOffset +
                                 static_cast<std::size_t>(localIndex);
-        dst[i] = buffer_[idx];
+        dst[i] = buffer_[idx].load(std::memory_order_relaxed);
     }
 
     // Pad with the last value when the requested resolution is
