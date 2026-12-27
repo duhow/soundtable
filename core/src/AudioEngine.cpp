@@ -17,6 +17,11 @@ namespace {
 static_assert(std::numeric_limits<float>::is_iec559);
 constexpr std::uint32_t kFilterMagnitude = 0x7fffffffu;
 constexpr auto kFilterSignBit = 31u;
+
+double envelopeSeconds(const float milliseconds) noexcept
+{
+    return std::max(0.0, static_cast<double>(milliseconds) / 1000.0);
+}
 }  // namespace
 
 void AudioEngine::FilterControl::publish(const int mode, const double cutoffHz,
@@ -293,19 +298,57 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
     const int voiceCount =
         std::min(numVoices_.load(std::memory_order_relaxed), kMaxVoices);
 
-    // Adopt the latest coherent controls once per block. The UI never
-    // touches live filters and identical updates do not rebuild coefficients.
-    bool voiceFilterOn[kMaxVoices]{};
+    // The UI publishes voice controls before acknowledging a sequencer
+    // step. Read the acknowledgement first so retiring an override cannot
+    // expose a snapshot older than the step it acknowledged.
+    auto mirroredStep = mirroredSequencerStep_.load(std::memory_order_acquire);
+    struct VoiceBlockControls {
+        double frequency;
+        double attackSeconds;
+        double decaySeconds;
+        double releaseSeconds;
+        double oneShotTailSeconds;
+        double sustainLevel;
+        float level;
+        int waveform;
+        bool hasOneShot;
+        bool mixToMaster;
+        bool filterOn;
+    };
+    std::array<VoiceBlockControls, kMaxVoices> voiceControls;
+    bool pendingRetrigger[kMaxVoices]{};
     bool voiceHasWork = false;
     for (int v = 0; v < voiceCount; ++v) {
         auto& voice = voices_[v];
-        voiceFilterOn[v] = serial == nullptr && voice.filter.apply(sampleRate_, filters_[v]);
-        voiceHasWork = voiceHasWork || voiceFilterOn[v] ||
-            voice.frequency.load(std::memory_order_relaxed) > 0.0 ||
-            voice.level.load(std::memory_order_relaxed) > 0.0F ||
+        // A UI trigger received during this block belongs to the next one.
+        // Sequencer triggers are still applied at their scheduled frames.
+        pendingRetrigger[v] = voiceEnvRetrigger_[v].exchange(
+            false, std::memory_order_acq_rel);
+        const double attack = envelopeSeconds(voice.attackMs.load(std::memory_order_relaxed));
+        const double duration = envelopeSeconds(voice.durationMs.load(std::memory_order_relaxed));
+        // Smooth nominally instant oscillator attacks to avoid clicks.
+        constexpr double kMinAttackSeconds = 0.0005;
+        const double attackSeconds = attack > 0.0 ? attack : kMinAttackSeconds;
+        auto& controls = voiceControls[static_cast<std::size_t>(v)];
+        controls = {
+            voice.frequency.load(std::memory_order_relaxed),
+            attackSeconds,
+            envelopeSeconds(voice.decayMs.load(std::memory_order_relaxed)),
+            envelopeSeconds(voice.releaseMs.load(std::memory_order_relaxed)),
+            std::max(0.0, duration - attackSeconds),
+            juce::jlimit(0.0, 1.0, static_cast<double>(
+                voice.sustainLevel.load(std::memory_order_relaxed))),
+            voice.level.load(std::memory_order_relaxed),
+            voice.waveform.load(std::memory_order_relaxed),
+            duration > 0.0,
+            voice.mixToMaster.load(std::memory_order_relaxed),
+            serial == nullptr && voice.filter.apply(sampleRate_, filters_[v]),
+        };
+        voiceHasWork = voiceHasWork || controls.filterOn ||
+            controls.frequency > 0.0 || controls.level > 0.0F ||
             voicePrevTargetLevel_[v] > 0.0 ||
             voiceEnvPhase_[v] != EnvelopePhase::kIdle ||
-            voiceEnvRetrigger_[v].load(std::memory_order_acquire);
+            pendingRetrigger[v];
     }
     auto& spBus = busFilters_[kBusFilterSampleplay];
     auto& loopBus = busFilters_[kBusFilterLoop];
@@ -396,7 +439,6 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
             }
         }
     }
-    auto mirroredStep = mirroredSequencerStep_.load(std::memory_order_acquire);
     if (mirroredStep >= nextSampleplayGridStep_) {
         // Left over from before a transport restart: the UI cannot
         // have mirrored a step the callback has not crossed yet.
@@ -409,7 +451,6 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
             state = {binding};
         }
     }
-    bool pendingRetrigger[kMaxVoices]{};
     std::size_t nextCrossing = 0;
     const bool renderSampleplay = sampleplayHasWork || timedNoteCount != 0;
     if (serial != nullptr) {
@@ -442,6 +483,8 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
 
     const double twoPiOverFs =
         juce::MathConstants<double>::twoPi / sampleRate_;
+    const double renderSampleRate = sampleRate_ > 0.0 ? sampleRate_ : 44100.0;
+    const double dt = 1.0 / renderSampleRate;
     // Pull active Sampleplay voices into the prepared scratch buffers.
     std::fill(sampleplayLeft_.begin(),
               sampleplayLeft_.begin() + numSamples, 0.0F);
@@ -805,11 +848,9 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                 return std::nullopt;
             }
 
-            const double sr = sampleRate_ > 0.0 ? sampleRate_
-                                                 : 44100.0;
             const double srcSr = buffer->sourceSampleRate;
             const int totalFrames = buffer->numFrames;
-            if (sr <= 0.0 || srcSr <= 0.0 || totalFrames <= 0) {
+            if (srcSr <= 0.0 || totalFrames <= 0) {
                 instance.lastSelectedIndexForPlayback = -1;
                 return std::nullopt;
             }
@@ -852,7 +893,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
             }
 
             // Base step from source to device sample rate.
-            double step = srcSr / sr;
+            double step = srcSr / renderSampleRate;
 
             // Optional tempo sync when both BPM and beats
             // metadata are valid. The mapping is intentionally
@@ -934,31 +975,13 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
 
                 instance.prevTargetGain = tgt;
 
-                const double srLocal =
-                    sampleRate_ > 0.0 ? sampleRate_
-                                      : 44100.0;
-                const double dt =
-                    (srLocal > 0.0) ? (1.0 / srLocal)
-                                    : 0.0;
-
                 auto phase = instance.envPhase;
                 double value = instance.envValue;
                 double tInPhase =
                     instance.envTimeInPhase;
 
-                const float attackMs = config.params.attackMs;
-                const float releaseMs = config.params.releaseMs;
-
-                const double attackSeconds =
-                    std::max(
-                        0.0,
-                        static_cast<double>(attackMs) /
-                            1000.0);
-                const double releaseSeconds =
-                    std::max(
-                        0.0,
-                        static_cast<double>(releaseMs) /
-                            1000.0);
+                const double attackSeconds = loop.attackSeconds;
+                const double releaseSeconds = loop.releaseSeconds;
 
                 switch (phase) {
                     case EnvelopePhase::kIdle:
@@ -1184,17 +1207,15 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
         float rightOut;
         if (voiceCount > 0 || serial != nullptr) {
             for (int v = 0; v < voiceCount; ++v) {
-                const auto& sequenced =
-                    sequencedVoices_[static_cast<std::size_t>(v)];
+                const auto voiceIndex = static_cast<std::size_t>(v);
+                const auto& controls = voiceControls[voiceIndex];
+                const auto& sequenced = sequencedVoices_[voiceIndex];
                 const double freq = sequenced.frequencyHz > 0.0
                     ? sequenced.frequencyHz
-                    : voices_[v].frequency.load(std::memory_order_relaxed);
+                    : controls.frequency;
                 const float targetLevel = sequenced.gain >= 0.0F
-                    ? voiceSequences[static_cast<std::size_t>(v)]->levelForGain(sequenced.gain)
-                    : voices_[v].level.load(std::memory_order_relaxed);
-
-                const int waveformIndex =
-                    voices_[v].waveform.load(std::memory_order_relaxed);
+                    ? voiceSequences[voiceIndex]->levelForGain(sequenced.gain)
+                    : controls.level;
 
                 float raw = 0.0F;
                 // Generate waveform if frequency is set, regardless of level.
@@ -1205,7 +1226,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                     const double phase = phases_[v];
                     const double s = std::sin(phase);
 
-                    switch (waveformIndex) {
+                    switch (controls.waveform) {
                         case 1: { // Saw
                             const double twoPi =
                                 juce::MathConstants<double>::twoPi;
@@ -1250,7 +1271,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                 // Apply optional per-voice filter via JUCE's
                 // StateVariableTPTFilter for better stability.
                 float s = raw;
-                if (serial == nullptr && voiceFilterOn[v]) {
+                if (controls.filterOn) {
                     s = filters_[v].processSample(0, raw);
                 }
 
@@ -1263,19 +1284,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                     const bool wasOn = lastTarget > 1.0e-4;
                     const bool isOn = lvl > 1.0e-4;
 
-                    // Consume any explicit retrigger request coming
-                    // from the UI thread (e.g. Sequencer-driven note
-                    // events for Oscillator modules). When a
-                    // retrigger is pending we unconditionally start a
-                    // new envelope cycle regardless of level
-                    // transitions so que cada step pueda generar un
-                    // pulso independiente.
-                    const bool uiRetrigger =
-                        voiceEnvRetrigger_[v].exchange(
-                            false, std::memory_order_acq_rel);
-                    const bool retrigger =
-                        std::exchange(pendingRetrigger[v], false) ||
-                        uiRetrigger;
+                    const bool retrigger = std::exchange(pendingRetrigger[v], false);
 
                     const bool noteOn = retrigger || (!wasOn && isOn);
                     // Note-off basado en nivel solo se usa en el modo
@@ -1285,51 +1294,10 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
 
                     voicePrevTargetLevel_[v] = lvl;
 
-                    const float attackMs = voices_[v].attackMs.load(
-                        std::memory_order_relaxed);
-                    const float decayMs = voices_[v].decayMs.load(
-                        std::memory_order_relaxed);
-                    const float releaseMs = voices_[v].releaseMs.load(
-                        std::memory_order_relaxed);
-                    const float durationMs = voices_[v].durationMs.load(
-                        std::memory_order_relaxed);
-                    const float sustainLevelRaw =
-                        voices_[v].sustainLevel.load(
-                            std::memory_order_relaxed);
-
-                    const double attackSecondsRaw =
-                        std::max(0.0, static_cast<double>(attackMs) /
-                                            1000.0);
-                    const double decaySeconds =
-                        std::max(0.0, static_cast<double>(decayMs) /
-                                            1000.0);
-                    const double releaseSeconds =
-                        std::max(0.0, static_cast<double>(releaseMs) /
-                                            1000.0);
-                    const double durationSeconds =
-                        std::max(0.0,
-                                 static_cast<double>(durationMs) /
-                                     1000.0);
-
-                    // Avoid hard clicks when triggering Oscillator
-                    // envelopes with attack=0 by enforcing a very
-                    // small minimum attack time. This keeps the
-                    // envelope effectively "instant" from a
-                    // musical perspective while smoothing the
-                    // first few samples enough to remove audible
-                    // transients.
-                    double attackSeconds = attackSecondsRaw;
-                    if (attackSecondsRaw <= 0.0) {
-                        constexpr double kMinAttackSeconds = 0.0005;  // 0.5 ms
-                        attackSeconds = kMinAttackSeconds;
-                    }
-
-                    const bool hasOneShot = durationSeconds > 0.0;
-
-                    // Clamp sustain level to a sensible range.
-                    const double sustainLevel = juce::jlimit(
-                        0.0, 1.0,
-                        static_cast<double>(sustainLevelRaw));
+                    const double attackSeconds = controls.attackSeconds;
+                    const double decaySeconds = controls.decaySeconds;
+                    const double releaseSeconds = controls.releaseSeconds;
+                    const double sustainLevel = controls.sustainLevel;
 
                     if (noteOn) {
                         // Note-on: restart envelope en el inicio del
@@ -1341,23 +1309,17 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                         voiceEnvBaseLevel_[v] = lvl;
                     }
 
-                    const double sr = sampleRate_ > 0.0 ? sampleRate_
-                                                         : 44100.0;
-                    const double dt = (sr > 0.0) ? (1.0 / sr) : 0.0;
-
                     auto phase = voiceEnvPhase_[v];
                     double value = voiceEnvValue_[v];
                     double tInPhase = voiceEnvTimeInPhase_[v];
 
-                    if (hasOneShot) {
+                    if (controls.hasOneShot) {
                         // Modo one-shot gobernado por `duration`: la
                         // envolvente recorre Attack→Decay hasta llegar
                         // a cero en `durationMs`, sin depender de un
                         // note-off explícito ni del valor actual de
                         // `level`.
-                        const double totalSeconds = durationSeconds;
-                        const double tailSeconds =
-                            std::max(0.0, totalSeconds - attackSeconds);
+                        const double tailSeconds = controls.oneShotTailSeconds;
 
                         switch (phase) {
                             case EnvelopePhase::kIdle:
@@ -1539,8 +1501,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                 // combining the current target level (driven by the
                 // UI volume bar and Sequencer) with the envelope. In
                 // normal operation (attack/decay/sustain), the
-                // output should follow the live target level so que
-                // user volume changes immediately affect the sound.
+                // output follows the current block or sequencer target.
                 // During the release tail, if the target level has
                 // been driven to (or near) zero by the Sequencer, we
                 // fall back to the captured base level so that the
@@ -1613,7 +1574,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                     oscReverbR += reverbR;
                 }
 
-                if (voices_[v].mixToMaster.load(std::memory_order_relaxed)) {
+                if (controls.mixToMaster) {
                     oscMonoDry += voiceSamplePost;
                 }
             }
@@ -2151,6 +2112,8 @@ void AudioEngine::publishLoopChanges()
         }
         auto& loop = (*next)[id];
         loop.config = config;
+        loop.attackSeconds = envelopeSeconds(config.params.attackMs);
+        loop.releaseSeconds = envelopeSeconds(config.params.releaseMs);
         loop.playback.readPositions.resize(config.slots.size());
     }
     renderLoops_.publish(std::move(next));

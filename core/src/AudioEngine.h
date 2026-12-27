@@ -716,6 +716,8 @@ private:
     struct RenderLoop {
         LoopConfig config;
         LoopPlayback playback;
+        double attackSeconds{0.0};
+        double releaseSeconds{0.0};
     };
 
     using RenderLoops = std::unordered_map<std::string, RenderLoop>;
