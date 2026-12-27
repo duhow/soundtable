@@ -1,6 +1,7 @@
 #include "MainComponent_LoopFileBrowser.h"
 
 #include "MainComponent_TextScroll.h"
+#include "MainComponent_PanelWidgets.h"
 #include "core/AudioModules.h"
 
 LoopFileBrowser::LoopFileBrowser(
@@ -45,23 +46,12 @@ int LoopFileBrowser::computeSlotIndexFromSampleParam(float sampleParam)
 soundtable::ui::TextScrollList*
 LoopFileBrowser::getOrCreateList(const std::string& moduleId)
 {
-    auto it = listMap_.find(moduleId);
-    if (it != listMap_.end() && it->second != nullptr) {
-        return it->second.get();
-    }
-
-    auto list = std::make_unique<soundtable::ui::TextScrollList>();
-    list->setMaxVisibleItems(6);
-    list->setRowHeight(18.0F);
-
-    soundtable::ui::TextScrollList* raw = list.get();
-    raw->setOnSelectionChanged(
-        [this, moduleId](int index) {
-            handleSelectionChanged(moduleId, index);
+    return soundtable::ui::getOrCreatePanelWidget(listMap_, moduleId,
+        [this, &moduleId](soundtable::ui::TextScrollList& list) {
+            soundtable::ui::configurePanelList(list, [this, moduleId](int index) {
+                handleSelectionChanged(moduleId, index);
+            });
         });
-
-    listMap_.emplace(moduleId, std::move(list));
-    return raw;
 }
 
 void LoopFileBrowser::ensureInitialised(const std::string& moduleId,
@@ -238,36 +228,24 @@ void LoopFileBrowser::rebuildEntries(const std::string& moduleId,
 
     for (std::size_t i = 0; i < state.entries.size(); ++i) {
         const auto& entry = state.entries[i];
-        soundtable::ui::TextScrollList::Item item;
-
         switch (entry.kind) {
         case EntryKind::kClearSample:
-            item.text = "[ CLEAR SAMPLE ]";
-            item.style.useCustomColour = true;
-            item.style.colour = juce::Colours::skyblue;
-            item.style.bold = true;
+            items.push_back(soundtable::ui::panelListItem(
+                "[ CLEAR SAMPLE ]", juce::Colours::skyblue, true));
             break;
         case EntryKind::kParentFolder:
-            item.text = "< Parent Folder";
-            item.style.useCustomColour = true;
-            item.style.colour = juce::Colours::lightgreen;
-            item.style.bold = true;
+            items.push_back(soundtable::ui::panelListItem(
+                "< Parent Folder", juce::Colours::lightgreen, true));
             break;
         case EntryKind::kDirectory:
-            item.text = entry.file.getFileName();
-            item.style.useCustomColour = true;
-            item.style.colour = juce::Colours::yellow;
-            item.style.bold = false;
+            items.push_back(soundtable::ui::panelListItem(
+                entry.file.getFileName(), juce::Colours::yellow));
             break;
         case EntryKind::kFile:
         default:
-            item.text = entry.file.getFileName();
-            item.style.useCustomColour = false;
-            item.style.bold = false;
+            items.push_back(soundtable::ui::panelListItem(entry.file.getFileName()));
             break;
         }
-
-        items.push_back(std::move(item));
     }
 
     list->setItems(std::move(items));

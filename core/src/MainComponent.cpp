@@ -20,6 +20,7 @@
 #include "MainComponentHelpers.h"
 #include "MainComponent_TextScroll.h"
 #include "MainComponent_LoopFileBrowser.h"
+#include "MainComponent_PanelWidgets.h"
 
 void MainComponent::invalidateTableBackground()
 {
@@ -1200,56 +1201,36 @@ MainComponent::getOrCreateLoopFileList(const std::string& moduleId)
 soundtable::ui::TextScrollList*
 MainComponent::getOrCreateTempoPresetList(const std::string& moduleId)
 {
-    auto it = tempoPresetLists_.find(moduleId);
-    if (it != tempoPresetLists_.end()) {
-        return it->second.get();
-    }
+    return soundtable::ui::getOrCreatePanelWidget(tempoPresetLists_, moduleId,
+        [this, &moduleId](soundtable::ui::TextScrollList& list) {
+            soundtable::ui::configurePanelList(list, [this, moduleId](int index) {
+                const auto& presets = soundtable::TempoModule::bpm_presets();
+                if (index < 0 ||
+                    index >= static_cast<int>(presets.size())) {
+                    return;
+                }
 
-    auto list = std::make_unique<soundtable::ui::TextScrollList>();
-    list->setMaxVisibleItems(6);
-    list->setRowHeight(18.0F);
+                const float newBpm = soundtable::TempoModule::ClampBpm(
+                    presets[static_cast<std::size_t>(index)].bpm);
 
-    // Selection callback: update the global BPM and the Tempo module
-    // parameter whenever a preset is chosen from the TextScrollList.
-    list->setOnSelectionChanged(
-        [this, moduleId](int index) {
-            const auto& presets = soundtable::TempoModule::bpm_presets();
-            if (index < 0 ||
-                index >= static_cast<int>(presets.size())) {
-                return;
-            }
+                if (newBpm == bpm_) {
+                    return;
+                }
 
-            const float newBpm = soundtable::TempoModule::ClampBpm(
-                presets[static_cast<std::size_t>(index)].bpm);
+                bpm_ = newBpm;
+                bpmLastChangeSeconds_ =
+                    juce::Time::getMillisecondCounterHiRes() / 1000.0;
 
-            if (newBpm == bpm_) {
-                return;
-            }
+                scene_.SetModuleParameter(moduleId, "tempo", bpm_);
 
-            bpm_ = newBpm;
-            bpmLastChangeSeconds_ =
-                juce::Time::getMillisecondCounterHiRes() / 1000.0;
-
-            scene_.SetModuleParameter(moduleId, "tempo", bpm_);
-
-            requestSceneRepaint();
+                requestSceneRepaint();
+            });
         });
-
-    soundtable::ui::TextScrollList* raw = list.get();
-    tempoPresetLists_.emplace(moduleId, std::move(list));
-    return raw;
 }
 
 soundtable::ui::XYControl*
 MainComponent::getOrCreateXYControl(const std::string& moduleId)
 {
-    auto it = xyControls_.find(moduleId);
-    if (it != xyControls_.end()) {
-        return it->second.get();
-    }
-
-    auto control = std::make_unique<soundtable::ui::XYControl>();
-    soundtable::ui::XYControl* raw = control.get();
-    xyControls_.emplace(moduleId, std::move(control));
-    return raw;
+    return soundtable::ui::getOrCreatePanelWidget(xyControls_, moduleId,
+        [](soundtable::ui::XYControl&) {});
 }

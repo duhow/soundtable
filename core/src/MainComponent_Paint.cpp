@@ -7,6 +7,7 @@
 #include "AudioEngine.h"
 #include "MainComponentHelpers.h"
 #include "MainComponent_ModulePanelEnvelope.h"
+#include "MainComponent_PanelWidgets.h"
 #include "core/AudioModules.h"
 
 using soundtable::ui::colourFromArgb;
@@ -21,6 +22,17 @@ namespace {
 
 constexpr int kWaveformPoints = 512;
 constexpr float kWaveformAmplitudeScale = 15.0F;
+
+void paintPanelWidget(juce::Graphics& g, juce::Component& widget,
+                      const juce::Rectangle<float>& bounds)
+{
+    const auto pixelBounds = bounds.toNearestInt();
+    juce::Graphics::ScopedSaveState state(g);
+    widget.setBounds(pixelBounds);
+    g.reduceClipRegion(pixelBounds);
+    g.addTransform(juce::AffineTransform::translation(bounds.getX(), bounds.getY()));
+    widget.paint(g);
+}
 
 struct WaveformLinePainter {
     juce::Graphics& g;
@@ -3764,15 +3776,7 @@ void MainComponent::paintNodeModulePanel(
 
             auto* list = getOrCreateLoopFileList(panelState.moduleId);
             if (list != nullptr) {
-                juce::Rectangle<float> listBounds =
-                    contentBounds.reduced(4.0F, 4.0F);
-
-                juce::Graphics::ScopedSaveState state(g);
-                list->setBounds(listBounds.toNearestInt());
-                g.reduceClipRegion(listBounds.toNearestInt());
-                g.addTransform(juce::AffineTransform::translation(
-                    listBounds.getX(), listBounds.getY()));
-                list->paint(g);
+                paintPanelWidget(g, *list, contentBounds.reduced(4.0F, 4.0F));
             }
         }
     } else if (panelState.activeTab ==
@@ -3821,14 +3825,7 @@ void MainComponent::paintNodeModulePanel(
                     });
             }
 
-            if (xy != nullptr) {
-                juce::Graphics::ScopedSaveState state(g);
-                xy->setBounds(xyBounds.toNearestInt());
-                g.reduceClipRegion(xyBounds.toNearestInt());
-                g.addTransform(juce::AffineTransform::translation(
-                    xyBounds.getX(), xyBounds.getY()));
-                xy->paint(g);
-            }
+            paintPanelWidget(g, *xy, xyBounds);
         }
     } else {
         const auto* tempoModule =
@@ -3847,9 +3844,7 @@ void MainComponent::paintNodeModulePanel(
                 items.reserve(presets.size());
 
                 for (const auto& preset : presets) {
-                    soundtable::ui::TextScrollList::Item item;
-                    item.text = preset.label;
-                    items.push_back(std::move(item));
+                    items.push_back(soundtable::ui::panelListItem(preset.label));
                 }
 
                 list->setItems(std::move(items));
@@ -3874,12 +3869,7 @@ void MainComponent::paintNodeModulePanel(
                     }
                 }
 
-                juce::Graphics::ScopedSaveState state(g);
-                list->setBounds(listBounds.toNearestInt());
-                g.reduceClipRegion(listBounds.toNearestInt());
-                g.addTransform(juce::AffineTransform::translation(
-                    listBounds.getX(), listBounds.getY()));
-                list->paint(g);
+                paintPanelWidget(g, *list, listBounds);
             }
         } else {
             g.drawFittedText("Module settings coming soon",
