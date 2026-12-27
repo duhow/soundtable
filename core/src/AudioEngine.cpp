@@ -24,6 +24,26 @@ double envelopeSeconds(const float milliseconds) noexcept
 }
 }  // namespace
 
+AudioEngine::FxBusTargets AudioEngine::FxBusState::snapshotTargets(const bool enabled) const noexcept
+{
+    FxBusTargets targets;
+    if (!enabled) {
+        return targets;
+    }
+
+    targets.applyGlobal = applyGlobal.load(std::memory_order_relaxed) != 0;
+    targets.includeSampleplay = includeSampleplay.load(std::memory_order_relaxed) != 0;
+    targets.includeFilteredLoops = includeFilteredLoops.load(std::memory_order_relaxed);
+    targets.voiceMask = voiceMask.load(std::memory_order_relaxed);
+    targets.loopTargetCount = juce::jlimit(0, DelayTargetConfig::kMaxLoopTargets,
+        loopTargetCount.load(std::memory_order_relaxed));
+    for (int i = 0; i < targets.loopTargetCount; ++i) {
+        const auto index = static_cast<std::size_t>(i);
+        targets.loopHashes[index] = loopTargetHashes[index].load(std::memory_order_relaxed);
+    }
+    return targets;
+}
+
 void AudioEngine::FilterControl::publish(const int mode, const double cutoffHz,
                                          const float q) noexcept
 {
@@ -540,68 +560,28 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
     float delayFeedbackForBlock = 0.0F;
     float delayWetGainForBlock = 0.0F;
 
-    float reverbAmountForBlock = 0.0F;
     float reverbWetGainForBlock = 0.0F;
 
-    const bool delayApplyGlobal =
-        delayBusActive &&
-        delayBus_.applyGlobal.load(std::memory_order_relaxed) != 0;
-    const bool reverbApplyGlobal =
-        reverbBusActive &&
-        reverbBus_.applyGlobal.load(std::memory_order_relaxed) != 0;
-
-    const bool delayTargetsSampleplay =
-        delayBusActive &&
-        delayBus_.includeSampleplay.load(std::memory_order_relaxed) != 0;
-    const bool reverbTargetsSampleplay =
-        reverbBusActive &&
-        reverbBus_.includeSampleplay.load(std::memory_order_relaxed) != 0;
-
-    const std::uint32_t delayVoiceMask =
-        delayBus_.voiceMask.load(std::memory_order_relaxed);
-    const std::uint32_t reverbVoiceMask =
-        reverbBus_.voiceMask.load(std::memory_order_relaxed);
-
-    const bool delayTargetsVoice =
-        delayBusActive && delayVoiceMask != 0u;
-    const bool reverbTargetsVoice =
-        reverbBusActive && reverbVoiceMask != 0u;
-
-    const int configuredDelayLoopTargets =
-        delayBus_.loopTargetCount.load(std::memory_order_relaxed);
-    const int delayLoopTargetCount = juce::jlimit(
-        0, DelayTargetConfig::kMaxLoopTargets, configuredDelayLoopTargets);
-    std::array<std::uint64_t, DelayTargetConfig::kMaxLoopTargets>
-        delayLoopHashes{};
-    for (int i = 0; i < delayLoopTargetCount; ++i) {
-        delayLoopHashes[static_cast<std::size_t>(i)] =
-            delayBus_.loopTargetHashes[static_cast<std::size_t>(i)].load(
-                std::memory_order_relaxed);
-    }
-    const bool delayTargetsFilteredLoop = delayBusActive &&
-        delayBus_.includeFilteredLoops.load(std::memory_order_relaxed);
+    const auto delayTargets = delayBus_.snapshotTargets(delayBusActive);
+    const auto reverbTargets = reverbBus_.snapshotTargets(reverbBusActive);
+    const bool delayApplyGlobal = delayTargets.applyGlobal;
+    const bool reverbApplyGlobal = reverbTargets.applyGlobal;
+    const bool delayTargetsSampleplay = delayTargets.includeSampleplay;
+    const bool reverbTargetsSampleplay = reverbTargets.includeSampleplay;
+    const auto delayVoiceMask = delayTargets.voiceMask;
+    const auto reverbVoiceMask = reverbTargets.voiceMask;
+    const bool delayTargetsVoice = delayVoiceMask != 0u;
+    const bool reverbTargetsVoice = reverbVoiceMask != 0u;
+    const bool delayTargetsFilteredLoop = delayTargets.includeFilteredLoops;
+    const bool reverbTargetsFilteredLoop = reverbTargets.includeFilteredLoops;
     const bool delayTargetsLoop =
-        delayBusActive && (delayLoopTargetCount > 0 || delayTargetsFilteredLoop);
-
-    const int configuredReverbLoopTargets =
-        reverbBus_.loopTargetCount.load(std::memory_order_relaxed);
-    const int reverbLoopTargetCount = juce::jlimit(
-        0, DelayTargetConfig::kMaxLoopTargets, configuredReverbLoopTargets);
-    std::array<std::uint64_t, DelayTargetConfig::kMaxLoopTargets>
-        reverbLoopHashes{};
-    for (int i = 0; i < reverbLoopTargetCount; ++i) {
-        reverbLoopHashes[static_cast<std::size_t>(i)] =
-            reverbBus_.loopTargetHashes[static_cast<std::size_t>(i)].load(
-                std::memory_order_relaxed);
-    }
-    const bool reverbTargetsFilteredLoop = reverbBusActive &&
-        reverbBus_.includeFilteredLoops.load(std::memory_order_relaxed);
+        delayTargets.loopTargetCount > 0 || delayTargetsFilteredLoop;
     const bool reverbTargetsLoop =
-        reverbBusActive && (reverbLoopTargetCount > 0 || reverbTargetsFilteredLoop);
+        reverbTargets.loopTargetCount > 0 || reverbTargetsFilteredLoop;
 
     if (loopSnapshot != nullptr) {
-        const auto delayTargetsEnd = delayLoopHashes.begin() + delayLoopTargetCount;
-        const auto reverbTargetsEnd = reverbLoopHashes.begin() + reverbLoopTargetCount;
+        const auto delayTargetsEnd = delayTargets.loopHashes.begin() + delayTargets.loopTargetCount;
+        const auto reverbTargetsEnd = reverbTargets.loopHashes.begin() + reverbTargets.loopTargetCount;
         for (auto& [loopModuleId, loop] : *loopSnapshot) {
             loop.serialNodeIndex.reset();
             if (serial != nullptr) {
@@ -611,9 +591,9 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                 }
             }
             loop.sendsToDelay = delayTargetsLoop &&
-                std::find(delayLoopHashes.begin(), delayTargetsEnd, loop.moduleHash) != delayTargetsEnd;
+                std::find(delayTargets.loopHashes.begin(), delayTargetsEnd, loop.moduleHash) != delayTargetsEnd;
             loop.sendsToReverb = reverbTargetsLoop &&
-                std::find(reverbLoopHashes.begin(), reverbTargetsEnd, loop.moduleHash) != reverbTargetsEnd;
+                std::find(reverbTargets.loopHashes.begin(), reverbTargetsEnd, loop.moduleHash) != reverbTargetsEnd;
         }
     }
 
@@ -639,16 +619,6 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
             segment = 7;
         }
 
-        static constexpr float kBeatMultipliers[8] = {
-            1.0F / 32.0F,
-            1.0F / 16.0F,
-            1.0F / 8.0F,
-            1.0F / 4.0F,
-            3.0F / 8.0F,
-            2.0F / 4.0F,
-            4.0F / 4.0F,
-            8.0F / 4.0F};
-
         const float bpmDelay =
             loopGlobalBpm_.load(std::memory_order_relaxed);
         double secondsPerBeat = 0.0;
@@ -662,7 +632,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
 
         const double delaySeconds = std::max(
             0.01,
-            static_cast<double>(kBeatMultipliers[segment]) *
+            kDelayBeatMultipliers[static_cast<std::size_t>(segment)] *
                 secondsPerBeat);
 
         const double maxSamples =
@@ -680,19 +650,12 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
     }
 
     if (reverbBusActive) {
-        reverbAmountForBlock =
+        const float reverbAmountForBlock =
             juce::jlimit(0.0F, 1.0F, reverbAmountRaw);
         reverbWetGainForBlock =
             juce::jlimit(0.0F, 1.0F, reverbWetRaw);
 
-        juce::Reverb::Parameters params;
-        params.roomSize = 0.5F + 0.5F * reverbAmountForBlock;
-        params.damping = 0.2F + 0.6F * reverbAmountForBlock;
-        params.wetLevel = reverbAmountForBlock;
-        params.dryLevel = 0.0F;
-        params.width = 1.0F;
-        params.freezeMode = 0.0F;
-        reverb_.setParameters(params);
+        reverb_.setParameters(wetReverbParameters(reverbAmountForBlock));
     }
 
     auto processDelayBusSample =
@@ -752,7 +715,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
         };
 
     auto processReverbBusSample =
-        [this, reverbBusActive, reverbAmountForBlock,
+        [this, reverbBusActive,
          reverbWetGainForBlock](float& left, float& right) {
             if (!reverbBusActive) {
                 left = 0.0F;

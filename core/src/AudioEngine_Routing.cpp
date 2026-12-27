@@ -7,17 +7,17 @@
 #include "core/AudioModules.h"
 #include "core/SampleplaySynth.h"
 
-namespace {
-juce::Reverb::Parameters wetReverbParameters(const float amount) noexcept
+juce::Reverb::Parameters AudioEngine::wetReverbParameters(const float amount) noexcept
 {
     juce::Reverb::Parameters params;
     params.roomSize = 0.5F + 0.5F * amount;
     params.damping = 0.2F + 0.6F * amount;
     params.wetLevel = amount;
     params.dryLevel = 0.0F;
+    params.width = 1.0F;
+    params.freezeMode = 0.0F;
     return params;
 }
-} // namespace
 
 struct AudioEngine::SerialNodeState {
     SerialNodeState(const SerialStage& config, const double rate, const std::size_t blockSize)
@@ -185,8 +185,6 @@ bool AudioEngine::readSerialWaveform(const std::string& moduleId,
 
 void AudioEngine::prepareSerialBlock(SerialRouting& routing, const double bpm) noexcept
 {
-    constexpr std::array beats{1.0 / 32.0, 1.0 / 16.0, 1.0 / 8.0, 1.0 / 4.0,
-                               3.0 / 8.0, 2.0 / 4.0, 1.0, 2.0};
     for (const auto& node : routing.plan.nodes()) {
         auto& state = *routing.nodes[node.index];
         const auto& published = routing.stages.at(node.id);
@@ -209,9 +207,10 @@ void AudioEngine::prepareSerialBlock(SerialRouting& routing, const double bpm) n
                 const float time = std::isfinite(config.time) ? config.time : 0.0F;
                 const auto segment = static_cast<std::size_t>(std::clamp(
                     static_cast<int>(std::clamp(time, 0.0F, 1.0F) *
-                                     static_cast<float>(beats.size())),
-                    0, static_cast<int>(beats.size()) - 1));
-                const auto seconds = std::max(0.01, beats[segment] * (bpm > 0.0 ? 60.0 / bpm : 0.5));
+                                     static_cast<float>(kDelayBeatMultipliers.size())),
+                    0, static_cast<int>(kDelayBeatMultipliers.size()) - 1));
+                const auto seconds = std::max(0.01,
+                    kDelayBeatMultipliers[segment] * (bpm > 0.0 ? 60.0 / bpm : 0.5));
                 state.delayLength = static_cast<std::size_t>(std::clamp(
                     std::round(seconds * state.sampleRate), 1.0,
                     static_cast<double>(state.delay.size() - 1)));

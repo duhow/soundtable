@@ -424,6 +424,10 @@ private:
         soundtable::AudioRenderPlan::FrameScratch& sources,
         const std::array<float, kMaxVoices>& voiceSamples, int sample) noexcept;
     void prepareSerialBlock(SerialRouting& state, double bpm) noexcept;
+    static constexpr std::array<double, 8> kDelayBeatMultipliers{
+        1.0 / 32.0, 1.0 / 16.0, 1.0 / 8.0, 1.0 / 4.0,
+        3.0 / 8.0, 2.0 / 4.0, 1.0, 2.0};
+    static juce::Reverb::Parameters wetReverbParameters(float amount) noexcept;
     void queueSerialNote(SerialRouting& state, const soundtable::SampleplaySequenceNote& note,
                          int offset) noexcept;
     void renderSerialSampleplay(SerialRouting& state, int numSamples) noexcept;
@@ -546,23 +550,17 @@ private:
     // active and connected to the master Output. Parameters are
     // driven from the UI thread via `setDelayFxParams` and consumed
     // atomically on the audio thread.
-    struct DelayBusState {
-        std::atomic<int> active{0};
-        std::atomic<float> delayNormalised{0.66F};
-        std::atomic<float> feedback{0.5F};
-        std::atomic<float> wetGain{1.0F};
-        std::atomic<int> applyGlobal{0};
-        std::atomic<int> includeSampleplay{0};
-        std::atomic<bool> includeFilteredLoops{false};
-        std::atomic<std::uint32_t> voiceMask{0};
-        std::atomic<int> loopTargetCount{0};
-        std::array<std::atomic<std::uint64_t>, DelayTargetConfig::kMaxLoopTargets>
-            loopTargetHashes{};
+    struct FxBusTargets {
+        bool applyGlobal{false};
+        bool includeSampleplay{false};
+        bool includeFilteredLoops{false};
+        std::uint32_t voiceMask{0};
+        int loopTargetCount{0};
+        std::array<std::uint64_t, DelayTargetConfig::kMaxLoopTargets> loopHashes{};
     };
 
-    struct ReverbBusState {
+    struct FxBusState {
         std::atomic<int> active{0};
-        std::atomic<float> reverbAmount{0.5F};
         std::atomic<float> wetGain{1.0F};
         std::atomic<int> applyGlobal{0};
         std::atomic<int> includeSampleplay{0};
@@ -571,6 +569,17 @@ private:
         std::atomic<int> loopTargetCount{0};
         std::array<std::atomic<std::uint64_t>, DelayTargetConfig::kMaxLoopTargets>
             loopTargetHashes{};
+
+        [[nodiscard]] FxBusTargets snapshotTargets(bool enabled) const noexcept;
+    };
+
+    struct DelayBusState : FxBusState {
+        std::atomic<float> delayNormalised{0.66F};
+        std::atomic<float> feedback{0.5F};
+    };
+
+    struct ReverbBusState : FxBusState {
+        std::atomic<float> reverbAmount{0.5F};
     };
 
     DelayBusState delayBus_{};
