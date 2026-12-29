@@ -41,6 +41,36 @@ void checkSavedScene(const soundtable::Scene& scene,
         }));
 }
 
+void checkNewTable(const juce::File& dir)
+{
+    soundtable::Scene scene;
+    soundtable::ui::TableProject project;
+    project.loadDemo();
+    project.createNew(scene, 120.0F);
+
+    assert(project.title.isEmpty());
+    assert(project.canSave());
+    const auto checkEmptyScene = [](const soundtable::Scene& table) {
+        assert(std::none_of(table.connections().begin(), table.connections().end(),
+            [](const auto& connection) { return connection.is_hardlink; }));
+        assert(table.modules().size() == 23);
+        assert(table.objects().size() == table.modules().size());
+        assert(!table.objects().at(-1).docked());
+        assert(std::all_of(table.objects().begin(), table.objects().end(),
+            [](const auto& entry) { return entry.first == -1 || entry.second.docked(); }));
+        assert(table.FindModule("2")->GetParameterOrDefault("tempo", 0.0F) == 120.0F);
+    };
+    assert(scene.connections().empty());
+    checkEmptyScene(scene);
+
+    const auto output = dir.getChildFile("New table.rtp");
+    assert(project.save(output, scene, false, [](const auto&) { return false; }));
+    soundtable::Scene restored;
+    assert(soundtable::LoadReactablePatchFromFile(output.getFullPathName().toStdString(),
+                                                  restored, nullptr, nullptr));
+    checkEmptyScene(restored);
+}
+
 #if defined(SOUNDTABLE_HAVE_LIBZIP)
 void checkArchive(const juce::File& dir, const soundtable::Scene& scene)
 {
@@ -92,6 +122,7 @@ int main()
     const juce::TemporaryFile temporary;
     const auto& dir = temporary.getFile();
     assert(dir.createDirectory().wasOk());
+    checkNewTable(dir);
     const auto source = dir.getChildFile("Demo.rtp");
     assert(source.replaceWithText(kPatch, false, false, "\n"));
     assert(dir.getChildFile("Mix.wav").replaceWithText("recording fixture"));

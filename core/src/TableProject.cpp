@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <numbers>
+#include <utility>
 
 #if defined(SOUNDTABLE_HAVE_LIBZIP)
 #include <zip.h>
@@ -282,6 +283,43 @@ void TableProject::loadDemo()
         <tangible type="Oscillator" id="1"/>
         <tangible type="Filter" id="2"/>
         </tangibles><details><title>Demo table</title></details></reactablepatch>)");
+}
+
+void TableProject::createNew(Scene& scene, float bpm)
+{
+    *this = TableProject{};
+    scene = Scene{};
+    document_ = parseProject("<reactablepatch><tangibles/></reactablepatch>");
+    auto* tangibles = document_->getChildByName("reactablepatch")->getChildByName("tangibles");
+
+    // Keep the standard fiducial IDs without importing any patch state.
+    constexpr std::pair<int, const char*> inventory[] = {
+        {-1, "Output"}, {0, "Tonalizer"}, {1, "Volume"}, {2, "Tempo"},
+        {3, "Accelerometer"}, {4, "LFO"}, {5, "Sequencer"}, {6, "Sequencer"},
+        {8, "Filter"}, {9, "Filter"}, {10, "Delay"}, {11, "Delay"},
+        {12, "Modulator"}, {14, "WaveShaper"}, {20, "Input"},
+        {24, "Loop"}, {29, "Loop"}, {34, "Loop"}, {39, "Loop"},
+        {46, "Oscillator"}, {47, "Oscillator"}, {48, "Sampleplay"}, {49, "Sampleplay"},
+    };
+    for (const auto& [id, type] : inventory) {
+        const auto moduleId = std::to_string(id);
+        auto module = CreateModuleWithDefaults(type, moduleId);
+        if (module == nullptr) {
+            continue;
+        }
+        if (dynamic_cast<TempoModule*>(module.get()) != nullptr) {
+            module->SetParameter("tempo", bpm);
+        }
+
+        const bool docked = moduleId != MASTER_OUTPUT_ID;
+        auto* tangible = tangibles->createNewChildElement("tangible");
+        tangible->setAttribute("id", id);
+        tangible->setAttribute("type", type);
+        tangible->setAttribute("docked", docked ? 1 : 0);
+        tangible->setAttribute("color", juce::String::toHexString(module->colour_argb()).substring(2));
+        (void)scene.AddModule(std::move(module));
+        scene.UpsertObject(ObjectInstance(id, moduleId, 0.0F, 0.0F, 0.0F, docked));
+    }
 }
 
 void TableProject::clear()

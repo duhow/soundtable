@@ -10,7 +10,7 @@
 class MainWindow : public juce::DocumentWindow {
 public:
     MainWindow(juce::String name, AudioEngine& audioEngine,
-               juce::String initialSessionPath)
+               const juce::String& initialSessionPath, bool startNewSession)
         : juce::DocumentWindow(name,
                                juce::Colours::darkgrey,
                                juce::DocumentWindow::allButtons)
@@ -25,7 +25,7 @@ public:
                 setIcon(iconImage);
             }
         }
-        auto* table = new MainComponent(audioEngine, std::move(initialSessionPath));
+        auto* table = new MainComponent(audioEngine, initialSessionPath, startNewSession);
         setContentOwned(table, true);
         centreWithSize(getWidth(), getHeight());
         setVisible(true);
@@ -100,7 +100,7 @@ public:
     const juce::String getApplicationName() override { return "Soundtable"; }
     const juce::String getApplicationVersion() override { return SOUNDTABLE_VERSION_STRING; }
 
-    void initialise(const juce::String& commandLineParameters) override
+    void initialise(const juce::String&) override
     {
         // Initialize resource manager before any UI components are created.
         // This will set up the user resource directory and extract bundled
@@ -119,52 +119,23 @@ public:
         // querying all system fonts via fontconfig.
         juce::LookAndFeel::setDefaultLookAndFeel(&lookAndFeel_);
 
-        // Parse command-line arguments to extract an optional
-        // session file path. Any token starting with '-' is
-        // currently treated as a (reserved) option and ignored
-        // here, while the last positional argument is interpreted
-        // as the candidate session file.
-        juce::StringArray tokens;
-        tokens.addTokens(commandLineParameters, true);
-        tokens.trim();
-        tokens.removeEmptyStrings();
-
-        juce::StringArray positional;
-        for (const auto& token : tokens) {
-            if (token.startsWithChar('-')) {
-                // Reserved for future CLI options such as --help or
-                // --version.
-                continue;
-            }
-            positional.add(token);
-        }
-
         juce::String initialSessionPath;
-        if (positional.size() > 0) {
-            initialSessionPath = positional[positional.size() - 1];
-
-            // Normalise simple quoted paths such as "Reactive 2.rtz" or
-            // 'Reactive 2.rtz' that may appear as a single token on some
-            // platforms. If the argument starts and ends with the same quote
-            // character, strip the outer quotes so that juce::File sees the
-            // actual filesystem path.
-            if (initialSessionPath.length() >= 2) {
-                const juce::juce_wchar first = initialSessionPath[0];
-                const juce::juce_wchar last =
-                    initialSessionPath[initialSessionPath.length() - 1];
-                const bool isDoubleQuoted =
-                    (first == '"' && last == '"');
-                const bool isSingleQuoted =
-                    (first == '\'' && last == '\'');
-                if (isDoubleQuoted || isSingleQuoted) {
-                    initialSessionPath = initialSessionPath.substring(
-                        1, initialSessionPath.length() - 1);
+        bool startNewSession = false;
+        bool parseOptions = true;
+        for (const auto& argument : getCommandLineParameterArray()) {
+            if (parseOptions && argument.startsWithChar('-')) {
+                if (argument == "--") {
+                    parseOptions = false;
+                } else if (argument == "-n" || argument == "--new") {
+                    startNewSession = true;
                 }
+            } else if (argument.isNotEmpty()) {
+                initialSessionPath = argument;
             }
         }
 
         mainWindow_ = std::make_unique<MainWindow>(
-            getApplicationName(), audioEngine_, initialSessionPath);
+            getApplicationName(), audioEngine_, initialSessionPath, startNewSession);
     }
 
     void shutdown() override

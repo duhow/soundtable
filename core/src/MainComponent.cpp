@@ -248,7 +248,8 @@ juce::Rectangle<float> MainComponent::getModulePanelBounds(
 }
 
 MainComponent::MainComponent(AudioEngine& audioEngine,
-                             juce::String initialSessionPath)
+                             const juce::String& initialSessionPath,
+                             bool startNewSession)
     : audioEngine_(audioEngine)
 {
     setSize(1280, 720);
@@ -280,11 +281,8 @@ MainComponent::MainComponent(AudioEngine& audioEngine,
     // browser can still operate against an empty directory.
     samplesRootDir_ = comReactableRoot.getChildFile("Samples");
 
-    // Load initial Reactable patch. If an explicit session file was
-    // provided on the command line, try that first; otherwise fall
-    // back to com.reactable/Resources/default.rtp. If loading fails
-    // (e.g., when running tests without assets), fall back to the
-    // small hardcoded demo scene used originally.
+    // Load a Reactable patch when starting from a session file rather
+    // than from a new table.
     const auto loadPatchFromFile =
         [this, comReactableRoot](const juce::File& patchFile) {
         using soundtable::LoadReactablePatchFromFile;
@@ -778,7 +776,10 @@ MainComponent::MainComponent(AudioEngine& audioEngine,
     //    .rtp project.
     const bool hasExplicitSessionArg =
         initialSessionPath.isNotEmpty();
-    if (hasExplicitSessionArg) {
+    if (startNewSession) {
+        tableProject_.createNew(scene_, bpm_);
+        juce::Logger::writeToLog("Started a new empty session");
+    } else if (hasExplicitSessionArg) {
         const juce::File userFile =
             juce::File::getCurrentWorkingDirectory().getChildFile(
                 initialSessionPath);
@@ -795,7 +796,7 @@ MainComponent::MainComponent(AudioEngine& audioEngine,
     //    failed, fall back to a bundled patch. When resources are
     //    available and no explicit session was requested, prefer the
     //    Loopdemo session; otherwise keep the original default.
-    if (!loaded) {
+    if (!startNewSession && !loaded) {
         juce::File fallbackFile;
 
         if (!hasExplicitSessionArg) {
@@ -817,7 +818,7 @@ MainComponent::MainComponent(AudioEngine& audioEngine,
 
     // 3) If we still have no valid scene (e.g. running without
     //    assets), use the original minimal demo scene.
-    if (!loaded) {
+    if (!startNewSession && !loaded) {
         tableProject_.loadDemo();
         // Fallback: example scene with a couple of modules and an
         // explicit Output/master so that connection-level mute via

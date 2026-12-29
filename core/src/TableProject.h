@@ -14,6 +14,7 @@ public:
               const std::string& archiveEntry,
               const ReactablePatchMetadata& metadata);
     void loadDemo();
+    void createNew(Scene& scene, float bpm);
 
     // Resets the project metadata to the empty defaults of a new
     // table. The source document is kept so saving stays available.

@@ -33,7 +33,8 @@ class LoopModule;
 class MainComponent : public juce::Component, public juce::Timer {
 public:
     explicit MainComponent(AudioEngine& audioEngine,
-                           juce::String initialSessionPath = {});
+                           const juce::String& initialSessionPath,
+                           bool startNewSession);
     ~MainComponent() override;
     void autostartCameraTracker();
 
