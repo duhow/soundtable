@@ -8,3 +8,5 @@
 
 *.rtz
 /com.reactable/
+# Local AI runtime state
+.atl/
