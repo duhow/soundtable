@@ -67,3 +67,19 @@ target_compile_definitions(soundtable-tracker-tests
 )
 
 add_test(NAME soundtable-tracker-tests COMMAND soundtable-tracker-tests)
+
+# Regression probes for the shared procedural paint helpers.
+add_executable(soundtable-procedural-icon-tests
+    procedural_icon_tests.cpp
+    ../core/src/MainComponentHelpers.cpp
+    ../core/src/ResourceManager.cpp
+)
+target_link_libraries(soundtable-procedural-icon-tests
+    PRIVATE
+        soundtable-core-lib juce::juce_graphics
+)
+target_compile_definitions(soundtable-procedural-icon-tests
+    PRIVATE
+        JUCE_USE_CURL=0
+)
+add_test(NAME soundtable-procedural-icon-tests COMMAND soundtable-procedural-icon-tests)
