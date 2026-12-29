@@ -15,6 +15,7 @@ using soundtable::ui::drawProceduralModuleIcon;
 using soundtable::ui::fillTriangleArrow;
 using soundtable::ui::isConnectionGeometricallyActive;
 using soundtable::ui::makeConnectionKey;
+using soundtable::ui::paintDashedConnection;
 using soundtable::ui::ProceduralIconStyle;
 using soundtable::ui::proceduralIconTint;
 
@@ -104,22 +105,16 @@ struct WaveformLinePainter {
 void paintSerialConnection(
     juce::Graphics& g, const AudioEngine& engine, const std::string& sourceId,
     const juce::Point<float> start, const juce::Point<float> end,
-    const bool muted, const std::optional<float> holdSplit, const auto& drawWaveform)
+    const bool muted, const std::optional<float> holdSplit,
+    const WaveformLinePainter& drawWaveform)
 {
-    auto drawMutedSegment = [&g](juce::Point<float> from, juce::Point<float> to) {
-        if (from != to) {
-            const float pattern[]{6.0F, 4.0F};
-            g.drawDashedLine(juce::Line<float>(from, to), pattern, 2, 1.2F);
-        }
-    };
-
     auto waveformEnd = end;
     if (holdSplit) {
         // The source tap remains live even though the held send is closed.
         waveformEnd = start + (end - start) * *holdSplit;
-        drawMutedSegment(waveformEnd, end);
+        paintDashedConnection(g, {waveformEnd, end}, drawWaveform.path);
     } else if (muted) {
-        drawMutedSegment(start, end);
+        paintDashedConnection(g, {start, end}, drawWaveform.path);
         return;
     }
 
@@ -439,7 +434,7 @@ void MainComponent::paint(juce::Graphics& g)
         return 1.0F;
     };
 
-    const WaveformLinePainter drawWaveformOnLine{g, waveformPathScratch_};
+    const WaveformLinePainter drawWaveformOnLine{g, connectionPathScratch_};
 
     const GeometryCache geometry = buildGeometryCache();
     const auto& moduleToObjectId = geometry.moduleToObjectId;
@@ -848,14 +843,9 @@ void MainComponent::paint(juce::Graphics& g)
                 }
 
                 // Second segment: split to center (dashed, muted/silenced output).
-                const float dashLengths[] = {6.0F, 4.0F};
                 g.setColour(
                     juce::Colours::white.withAlpha(baseAlpha * 0.6F));
-                g.drawDashedLine(juce::Line<float>(splitPoint, centre),
-                                 dashLengths,
-                                 static_cast<int>(
-                                     std::size(dashLengths)),
-                                 1.2F);
+                paintDashedConnection(g, {splitPoint, centre}, connectionPathScratch_);
                 continue;
             }
 
@@ -1428,10 +1418,7 @@ void MainComponent::paint(juce::Graphics& g)
                     : baseRadialColour.withAlpha(baseAlpha);
             g.setColour(radialFallbackColour);
             if (isRadialMuted) {
-                const float dashLengths[] = {6.0F, 4.0F};
-                g.drawDashedLine(
-                    line, dashLengths,
-                    static_cast<int>(std::size(dashLengths)), 1.2F);
+                paintDashedConnection(g, line, connectionPathScratch_);
             } else {
                 g.drawLine(line, 1.2F);
             }
@@ -1914,7 +1901,7 @@ void MainComponent::paintModuleConnections(
         return 1.0F;
     };
 
-    const WaveformLinePainter drawWaveformOnLine{g, waveformPathScratch_};
+    const WaveformLinePainter drawWaveformOnLine{g, connectionPathScratch_};
 
     AudioFrameState audioFrame = computeAudioFrameState(audioEngine_);
     audioFrame.modulesWithActiveAudio = &modulesWithActiveAudio_;
@@ -2323,23 +2310,14 @@ void MainComponent::paintModuleConnections(
                 g.drawLine(juce::Line<float>(p1, splitPoint), 1.2F);
             }
 
-            const float dashLengths[] = {6.0F, 4.0F};
             g.setColour(activeColour.withAlpha(0.6F));
-            g.drawDashedLine(juce::Line<float>(splitPoint, p2),
-                             dashLengths,
-                             static_cast<int>(
-                                 std::size(dashLengths)),
-                             1.2F);
+            paintDashedConnection(g, {splitPoint, p2}, connectionPathScratch_);
             continue;
         }
 
         if (isMutedConnection) {
-            const float dashLengths[] = {6.0F, 4.0F};
             g.setColour(activeColour.withAlpha(0.6F));
-            g.drawDashedLine(juce::Line<float>(p1, p2), dashLengths,
-                             static_cast<int>(
-                                 std::size(dashLengths)),
-                             1.2F);
+            paintDashedConnection(g, {p1, p2}, connectionPathScratch_);
         } else if (conn.is_hardlink) {
             g.setColour(activeColour);
             bool drewWave = false;

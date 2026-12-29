@@ -80,6 +80,10 @@ bool drawProceduralModuleIcon(juce::Graphics& g,
                               const juce::Colour& bodyColour,
                               const ProceduralIconStyle& style = {});
 
+// Fill all dashes in one pass using the current colour and reusable path.
+void paintDashedConnection(juce::Graphics& g, juce::Line<float> line,
+                           juce::Path& path);
+
 // Fill the triangle through three points; used for the small arrow
 // heads painted on module connectors and panel tabs.
 void fillTriangleArrow(juce::Graphics& g,

@@ -107,7 +107,7 @@ private:
                                 juce::Point<float> centre,
                                 const void* visualFrameState);
 
-    juce::Path waveformPathScratch_;
+    juce::Path connectionPathScratch_;
 
     [[nodiscard]] bool isInsideMusicArea(
         const soundtable::ObjectInstance& obj) const;

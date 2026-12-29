@@ -223,6 +223,32 @@ bool drawProceduralModuleIcon(juce::Graphics& g,
     return true;
 }
 
+void paintDashedConnection(juce::Graphics& g, juce::Line<float> line,
+                           juce::Path& path)
+{
+    const auto delta = (line.getEnd() - line.getStart()).toDouble();
+    const double length = delta.getDistanceFromOrigin();
+    if (!std::isfinite(length) || length < 0.1) {
+        return;
+    }
+
+    constexpr float thickness = 1.2F;
+    const double unit = 1.0 / length;
+    const double dash = 6.0 * unit;
+    const double gap = 4.0 * unit;
+    const auto pointAt = [&](double position) {
+        return line.getStart() + (delta * position).toFloat();
+    };
+
+    path.clear();
+    for (double start = 0.0; start < 1.0;) {
+        const double end = start + dash;
+        path.addLineSegment({pointAt(start), pointAt(std::min(1.0, end))}, thickness);
+        start = end + gap;
+    }
+    g.fillPath(path);
+}
+
 void fillTriangleArrow(juce::Graphics& g,
                        const juce::Point<float>& a,
                        const juce::Point<float>& b,

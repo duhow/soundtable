@@ -1,5 +1,5 @@
 // Regression probes for the shared procedural paint helpers
-// (drawProceduralModuleIcon / fillTriangleArrow): they pin the
+// (drawProceduralModuleIcon / fillTriangleArrow / paintDashedConnection): they pin the
 // extraction contract — which icon ids draw, the brightness-driven
 // tint direction, the style-dependent effect dots, and that the
 // arrow helper fills exactly the triangle through its three points.
@@ -143,6 +143,38 @@ void testFillTriangleArrow()
     assert(outside.getAlpha() == 0 || outside.getRed() < 60);
 }
 
+// Compare the reused batched path against the original per-dash renderer.
+void testDashedConnectionMatchesPreviousStyle()
+{
+    const juce::Line<float> cases[] = {
+        {4.0F, 8.5F, 56.0F, 8.5F},  // Ends partway through a dash.
+        {4.0F, 8.5F, 42.0F, 8.5F},  // Ends in a gap.
+        {58.3F, 6.1F, 3.4F, 52.8F}, // Reverse diagonal.
+        {12.0F, 15.0F, 12.0F, 18.5F},
+        {12.0F, 15.0F, 12.0F, 15.0F},
+    };
+    juce::Path scratch;
+    for (const auto& line : cases) {
+        juce::Image expected(juce::Image::ARGB, kSize, kSize, true);
+        juce::Image actual(juce::Image::ARGB, kSize, kSize, true);
+        const auto colour = juce::Colours::red.withAlpha(0.6F);
+        {
+            juce::Graphics legacy(expected);
+            const float pattern[] = {6.0F, 4.0F};
+            legacy.setColour(colour);
+            legacy.drawDashedLine(line, pattern, 2, 1.2F);
+            juce::Graphics batched(actual);
+            batched.setColour(colour);
+            paintDashedConnection(batched, line, scratch);
+        }
+        for (int y = 0; y < kSize; ++y) {
+            for (int x = 0; x < kSize; ++x) {
+                assert(actual.getPixelAt(x, y) == expected.getPixelAt(x, y));
+            }
+        }
+    }
+}
+
 int main()
 {
     testReturnContract();
@@ -150,5 +182,6 @@ int main()
     testEffectDotsOnlyWithStyle();
     testWaveAndFilterStrokePresent();
     testFillTriangleArrow();
+    testDashedConnectionMatchesPreviousStyle();
     return 0;
 }
