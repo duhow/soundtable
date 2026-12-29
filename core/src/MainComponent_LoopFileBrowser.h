@@ -1,5 +1,7 @@
 #pragma once
 
+#include <chrono>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <string>
@@ -34,7 +36,10 @@ public:
     struct State {
         juce::File rootDir;      // com.reactable/Samples
         juce::File currentDir;   // Directory currently listed.
-        juce::File selectedFile; // Absolute path of active sample file.
+        juce::File listedDir;
+        std::filesystem::file_time_type directoryModifiedAt{};
+        std::chrono::steady_clock::time_point nextDirectoryCheck{};
+        std::string selectedFilename;
         std::vector<Entry> entries;
         bool initialised{false};
     };
@@ -65,29 +70,18 @@ public:
                                        int slotIndex)>
                         queryBeatsFn);
 
-    // Ensure that the browser state for a given module id is
-    // initialised and synchronised with the currently active Loop
-    // slot of the provided LoopModule.
-    void ensureInitialised(const std::string& moduleId,
-                           soundtable::LoopModule* loopModule);
-
-    // Rebuild the entry list and associated TextScrollList items for
-    // a given module.
-    void rebuildEntries(const std::string& moduleId,
-                        soundtable::LoopModule* loopModule);
-
-    // Retrieve or lazily create the TextScrollList associated with a
-    // given module id.
+    // Keep the listing cached independently of the active sample slot.
     [[nodiscard]] soundtable::ui::TextScrollList*
-    getOrCreateList(const std::string& moduleId);
-
-    // Handle a selection change coming from the TextScrollList for a
-    // given module id.
-    void handleSelectionChanged(const std::string& moduleId,
-                                int rowIndex);
+    listFor(const std::string& moduleId, const soundtable::LoopModule& loopModule,
+            bool allowDirectoryRefresh = true);
 
 private:
     static int computeSlotIndexFromSampleParam(float sampleParam);
+    static void rebuildEntries(State& state, soundtable::ui::TextScrollList& list);
+    static void syncSelection(State& state, soundtable::ui::TextScrollList& list,
+                              const soundtable::LoopModule& loopModule, bool force);
+    void handleSelectionChanged(const std::string& moduleId,
+                                int rowIndex);
 
     StateMap& stateMap_;
     ListMap& listMap_;

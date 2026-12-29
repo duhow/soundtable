@@ -1258,40 +1258,18 @@ void MainComponent::markDelayNoteSegmentActive(
     state.lastChangeSeconds = nowSeconds;
 }
 
-void MainComponent::ensureLoopFileBrowserInitialised(
-    const std::string& moduleId, soundtable::LoopModule* loopModule)
-{
-    if (loopFileBrowser_ == nullptr) {
-        return;
-    }
-    loopFileBrowser_->ensureInitialised(moduleId, loopModule);
-}
-
-void MainComponent::rebuildLoopFileBrowserEntries(
-    const std::string& moduleId, soundtable::LoopModule* loopModule)
-{
-    if (loopFileBrowser_ == nullptr) {
-        return;
-    }
-    loopFileBrowser_->rebuildEntries(moduleId, loopModule);
-}
-
-void MainComponent::onLoopFileSelectionChanged(
-    const std::string& moduleId, const int rowIndex)
-{
-    if (loopFileBrowser_ == nullptr) {
-        return;
-    }
-    loopFileBrowser_->handleSelectionChanged(moduleId, rowIndex);
-}
-
 soundtable::ui::TextScrollList*
-MainComponent::getOrCreateLoopFileList(const std::string& moduleId)
+MainComponent::getLoopFileList(
+    const std::string& moduleId, const soundtable::LoopModule& loopModule)
 {
     if (loopFileBrowser_ == nullptr) {
         return nullptr;
     }
-    return loopFileBrowser_->getOrCreateList(moduleId);
+    // Keep row indices stable between pointer-down and pointer-up.
+    const bool interacting = activePanelDrag_ &&
+        activePanelDrag_->kind == PanelDragKind::kLoopFilesScroll &&
+        activePanelDrag_->moduleId == moduleId;
+    return loopFileBrowser_->listFor(moduleId, loopModule, !interacting);
 }
 
 soundtable::ui::TextScrollList*

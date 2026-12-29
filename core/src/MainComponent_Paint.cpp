@@ -3762,19 +3762,13 @@ void MainComponent::paintNodeModulePanel(
         }
     } else if (panelState.activeTab ==
                ModulePanelState::Tab::kLoopFiles) {
-        auto* loopModule = dynamic_cast<soundtable::LoopModule*>(
-            const_cast<soundtable::AudioModule*>(moduleForObject));
+        const auto* loopModule = dynamic_cast<const soundtable::LoopModule*>(moduleForObject);
         if (loopModule == nullptr) {
             g.drawFittedText("Loop files not available",
                               textBounds.toNearestInt(),
                               juce::Justification::centred, 2);
         } else {
-            ensureLoopFileBrowserInitialised(panelState.moduleId,
-                                             loopModule);
-            rebuildLoopFileBrowserEntries(panelState.moduleId,
-                                          loopModule);
-
-            auto* list = getOrCreateLoopFileList(panelState.moduleId);
+            auto* list = getLoopFileList(panelState.moduleId, *loopModule);
             if (list != nullptr) {
                 paintPanelWidget(g, *list, contentBounds.reduced(4.0F, 4.0F));
             }

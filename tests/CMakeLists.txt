@@ -31,6 +31,17 @@ target_link_libraries(soundtable-table-project-tests PRIVATE
 target_compile_definitions(soundtable-table-project-tests PRIVATE JUCE_USE_CURL=0)
 add_test(NAME soundtable-table-project-tests COMMAND soundtable-table-project-tests)
 
+add_executable(soundtable-loop-file-browser-tests
+    loop_file_browser_tests.cpp
+    ../core/src/MainComponent_LoopFileBrowser.cpp
+    ../core/src/MainComponent_TextScroll.cpp
+)
+target_link_libraries(soundtable-loop-file-browser-tests PRIVATE
+    soundtable-core-lib juce::juce_gui_basics
+)
+target_compile_definitions(soundtable-loop-file-browser-tests PRIVATE JUCE_USE_CURL=0)
+add_test(NAME soundtable-loop-file-browser-tests COMMAND soundtable-loop-file-browser-tests)
+
 # Tracker tests: validate that TrackerEngine can detect amoeba fiducials
 # (amoeba markers) and assign correct IDs based on the marker graphics.
 

@@ -711,14 +711,9 @@ private:
                                     int segmentIndex);
 
     // Loop file browser helpers used by the LoopFiles panel tab.
-    void ensureLoopFileBrowserInitialised(const std::string& moduleId,
-                                          soundtable::LoopModule* loopModule);
-    void rebuildLoopFileBrowserEntries(const std::string& moduleId,
-                                       soundtable::LoopModule* loopModule);
     [[nodiscard]] soundtable::ui::TextScrollList*
-    getOrCreateLoopFileList(const std::string& moduleId);
-    void onLoopFileSelectionChanged(const std::string& moduleId,
-                                    int rowIndex);
+    getLoopFileList(const std::string& moduleId,
+                    const soundtable::LoopModule& loopModule);
 
     // Tempo BPM preset helpers used by the Tempo settings tab.
     [[nodiscard]] soundtable::ui::TextScrollList*

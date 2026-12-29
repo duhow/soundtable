@@ -1,8 +1,23 @@
 #include "MainComponent_LoopFileBrowser.h"
 
+#include <algorithm>
+#include <string_view>
+
 #include "MainComponent_TextScroll.h"
 #include "MainComponent_PanelWidgets.h"
 #include "core/AudioModules.h"
+
+namespace {
+
+std::string_view selectedLoopFilename(const soundtable::LoopModule& module, int slot)
+{
+    const auto& loops = module.loops();
+    return slot < static_cast<int>(loops.size())
+        ? std::string_view{loops[static_cast<std::size_t>(slot)].filename}
+        : std::string_view{};
+}
+
+}  // namespace
 
 LoopFileBrowser::LoopFileBrowser(
     StateMap& stateMap,
@@ -44,91 +59,75 @@ int LoopFileBrowser::computeSlotIndexFromSampleParam(float sampleParam)
 }
 
 soundtable::ui::TextScrollList*
-LoopFileBrowser::getOrCreateList(const std::string& moduleId)
+LoopFileBrowser::listFor(const std::string& moduleId,
+                         const soundtable::LoopModule& loopModule,
+                         bool allowDirectoryRefresh)
 {
-    return soundtable::ui::getOrCreatePanelWidget(listMap_, moduleId,
+    auto* list = soundtable::ui::getOrCreatePanelWidget(listMap_, moduleId,
         [this, &moduleId](soundtable::ui::TextScrollList& list) {
             soundtable::ui::configurePanelList(list, [this, moduleId](int index) {
                 handleSelectionChanged(moduleId, index);
             });
         });
-}
-
-void LoopFileBrowser::ensureInitialised(const std::string& moduleId,
-                                        soundtable::LoopModule* loopModule)
-{
     auto& state = stateMap_[moduleId];
     if (!state.initialised) {
         state.rootDir = samplesRootDir_;
+        state.currentDir = state.rootDir;
 
-        juce::File initialDir = state.rootDir;
-
-        if (loopModule != nullptr) {
-            const auto& loops = loopModule->loops();
-            if (!loops.empty()) {
-                float sampleParam =
-                    loopModule->GetParameterOrDefault("sample", 0.0F);
-                int selectedIndex =
-                    computeSlotIndexFromSampleParam(sampleParam);
-                if (selectedIndex >=
-                    static_cast<int>(loops.size())) {
-                    selectedIndex = 0;
-                }
-
-                const auto& def =
-                    loops[static_cast<std::size_t>(selectedIndex)];
-                if (!def.filename.empty()) {
-                    juce::File f = state.rootDir.getChildFile(
-                        def.filename);
-                    juce::File parent = f.getParentDirectory();
-                    if (parent == state.rootDir ||
-                        parent.isAChildOf(state.rootDir)) {
-                        initialDir = parent;
-                    }
-                    state.selectedFile = f;
-                }
+        const auto filename = selectedLoopFilename(loopModule,
+            computeSlotIndexFromSampleParam(loopModule.GetParameterOrDefault("sample", 0.0F)));
+        if (!filename.empty()) {
+            const auto parent = state.rootDir.getChildFile(std::string(filename)).getParentDirectory();
+            if (parent == state.rootDir || parent.isAChildOf(state.rootDir)) {
+                state.currentDir = parent;
             }
         }
-
-        state.currentDir = initialDir;
         state.initialised = true;
-    } else if (loopModule != nullptr) {
-        // Keep the selected file in sync with the currently active
-        // Loop slot, so external changes (e.g. via the side bar or
-        // rotation gestures) are reflected when rebuilding the list.
-        const auto& loops = loopModule->loops();
-        state.selectedFile = juce::File();
-        if (!loops.empty()) {
-            float sampleParam =
-                loopModule->GetParameterOrDefault("sample", 0.0F);
-            int selectedIndex =
-                computeSlotIndexFromSampleParam(sampleParam);
-            if (selectedIndex >=
-                static_cast<int>(loops.size())) {
-                selectedIndex = 0;
-            }
+    }
 
-            const auto& def =
-                loops[static_cast<std::size_t>(selectedIndex)];
-            if (!def.filename.empty()) {
-                state.selectedFile =
-                    state.rootDir.getChildFile(def.filename);
-            }
+    const auto now = std::chrono::steady_clock::now();
+    const bool directoryChanged = state.entries.empty() || state.listedDir != state.currentDir;
+    bool rebuilt = false;
+    if (directoryChanged || (allowDirectoryRefresh && now >= state.nextDirectoryCheck)) {
+        // Check for external file changes without scanning on every paint.
+        state.nextDirectoryCheck = now + std::chrono::seconds{1};
+        std::error_code error;
+        const auto modifiedAt = std::filesystem::last_write_time(
+            std::filesystem::u8path(state.currentDir.getFullPathName().toStdString()), error);
+        const auto timestamp = error ? std::filesystem::file_time_type::min() : modifiedAt;
+        if (directoryChanged || timestamp != state.directoryModifiedAt) {
+            state.listedDir = state.currentDir;
+            state.directoryModifiedAt = timestamp;
+            rebuildEntries(state, *list);
+            rebuilt = true;
         }
     }
+    syncSelection(state, *list, loopModule, rebuilt);
+    return list;
 }
 
-void LoopFileBrowser::rebuildEntries(const std::string& moduleId,
-                                     soundtable::LoopModule* loopModule)
+void LoopFileBrowser::syncSelection(State& state, soundtable::ui::TextScrollList& list,
+                                    const soundtable::LoopModule& loopModule, bool force)
 {
-    juce::ignoreUnused(loopModule);
-
-    auto it = stateMap_.find(moduleId);
-    if (it == stateMap_.end()) {
+    const auto filename = selectedLoopFilename(loopModule,
+        computeSlotIndexFromSampleParam(loopModule.GetParameterOrDefault("sample", 0.0F)));
+    if (!force && filename == state.selectedFilename) {
         return;
     }
+    state.selectedFilename = filename;
+    if (filename.empty()) {
+        list.setSelectedIndex(0, false);
+        return;
+    }
+    const auto file = state.rootDir.getChildFile(state.selectedFilename);
+    const auto it = std::find_if(state.entries.begin(), state.entries.end(),
+        [&file](const Entry& entry) { return entry.file == file; });
+    list.setSelectedIndex(it == state.entries.end() ? -1
+        : static_cast<int>(it - state.entries.begin()), false);
+}
 
-    auto& state = it->second;
+void LoopFileBrowser::rebuildEntries(State& state, soundtable::ui::TextScrollList& list)
+{
     state.entries.clear();
 
     const bool hasRootDir = state.rootDir.isDirectory();
@@ -137,10 +136,6 @@ void LoopFileBrowser::rebuildEntries(const std::string& moduleId,
     Entry clearEntry;
     clearEntry.kind = EntryKind::kClearSample;
     state.entries.push_back(clearEntry);
-
-    const bool hasSelectedFile =
-        !state.selectedFile.getFullPathName().isEmpty();
-    int selectedRow = hasSelectedFile ? -1 : 0;
 
     // Second row: optional parent folder when we are below the root.
     if (hasRootDir && state.currentDir != state.rootDir &&
@@ -175,21 +170,12 @@ void LoopFileBrowser::rebuildEntries(const std::string& moduleId,
     std::sort(dirs.begin(), dirs.end(), byName);
     std::sort(files.begin(), files.end(), byName);
 
-    const auto selectedPath =
-        state.selectedFile.getFullPathName();
-
     // Directories first, in yellow.
     for (int i = 0; i < dirs.size(); ++i) {
         Entry entry;
         entry.kind = EntryKind::kDirectory;
         entry.file = dirs.getReference(i);
         state.entries.push_back(entry);
-
-        const int rowIndex = static_cast<int>(state.entries.size()) - 1;
-        if (hasSelectedFile &&
-            entry.file.getFullPathName() == selectedPath) {
-            selectedRow = rowIndex;
-        }
     }
 
     // Audio files supported by the Loop loader.
@@ -209,20 +195,9 @@ void LoopFileBrowser::rebuildEntries(const std::string& moduleId,
         entry.kind = EntryKind::kFile;
         entry.file = f;
         state.entries.push_back(entry);
-
-        const int rowIndex = static_cast<int>(state.entries.size()) - 1;
-        if (hasSelectedFile &&
-            entry.file.getFullPathName() == selectedPath) {
-            selectedRow = rowIndex;
-        }
     }
 
     // Build TextScrollList items mirroring the entry vector.
-    auto* list = getOrCreateList(moduleId);
-    if (list == nullptr) {
-        return;
-    }
-
     std::vector<soundtable::ui::TextScrollList::Item> items;
     items.reserve(state.entries.size());
 
@@ -248,13 +223,7 @@ void LoopFileBrowser::rebuildEntries(const std::string& moduleId,
         }
     }
 
-    list->setItems(std::move(items));
-    if (selectedRow >= 0 &&
-        selectedRow < static_cast<int>(state.entries.size())) {
-        list->setSelectedIndex(selectedRow, false);
-    } else {
-        list->setSelectedIndex(-1, false);
-    }
+    list.setItems(std::move(items));
 }
 
 void LoopFileBrowser::handleSelectionChanged(const std::string& moduleId,
@@ -299,7 +268,6 @@ void LoopFileBrowser::handleSelectionChanged(const std::string& moduleId,
         clearSampleFn_(moduleId, slotIndex);
         def.filename.clear();
         def.beats = 0;
-        state.selectedFile = juce::File();
         markLabelActive_(moduleId);
         repaintCallback_();
         break;
@@ -316,7 +284,7 @@ void LoopFileBrowser::handleSelectionChanged(const std::string& moduleId,
         } else {
             state.currentDir = state.rootDir;
         }
-        rebuildEntries(moduleId, loopModule);
+        (void)listFor(moduleId, *loopModule);
         repaintCallback_();
         break;
     }
@@ -325,7 +293,7 @@ void LoopFileBrowser::handleSelectionChanged(const std::string& moduleId,
             (entry.file == state.rootDir ||
              entry.file.isAChildOf(state.rootDir))) {
             state.currentDir = entry.file;
-            rebuildEntries(moduleId, loopModule);
+            (void)listFor(moduleId, *loopModule);
             repaintCallback_();
         }
         break;
@@ -358,7 +326,6 @@ void LoopFileBrowser::handleSelectionChanged(const std::string& moduleId,
         }
 
         def.filename = relative.toStdString();
-        state.selectedFile = entry.file;
 
         // When selecting a new sample from the browser we always ask
         // the audio engine to auto-detect the beat count from the
@@ -396,4 +363,6 @@ void LoopFileBrowser::handleSelectionChanged(const std::string& moduleId,
         break;
     }
     }
+
+    syncSelection(state, *listMap_.at(moduleId), *loopModule, true);
 }

@@ -323,29 +323,19 @@ void InteractionSystem::handlePointerDown(const PointerEvent& event)
             if (panelState.activeTab ==
                     MainComponent::ModulePanelState::Tab::kLoopFiles &&
                 moduleForPanel != nullptr) {
-                auto* loopModule =
-                    dynamic_cast<soundtable::LoopModule*>(
-                        const_cast<soundtable::AudioModule*>(
-                            moduleForPanel));
-                if (loopModule == nullptr) {
-                    continue;
-                }
-
-                owner_.ensureLoopFileBrowserInitialised(panelState.moduleId,
-                                                        loopModule);
-                owner_.rebuildLoopFileBrowserEntries(panelState.moduleId,
-                                                     loopModule);
-
-                auto* list =
-                    owner_.getOrCreateLoopFileList(panelState.moduleId);
-                if (list == nullptr) {
-                    continue;
-                }
-
                 juce::Rectangle<float> contentBounds = panelBounds;
                 contentBounds.reduce(4.0F, 4.0F);
 
                 if (!contentBounds.contains(localPos)) {
+                    continue;
+                }
+
+                const auto* loopModule = dynamic_cast<const soundtable::LoopModule*>(moduleForPanel);
+                if (loopModule == nullptr) {
+                    continue;
+                }
+                auto* list = owner_.getLoopFileList(panelState.moduleId, *loopModule);
+                if (list == nullptr) {
                     continue;
                 }
 
@@ -1384,20 +1374,12 @@ void InteractionSystem::handlePointerDrag(const PointerEvent& event)
 
                 if (panelState.activeTab ==
                     MainComponent::ModulePanelState::Tab::kLoopFiles) {
-                    auto* loopModule =
-                        dynamic_cast<soundtable::LoopModule*>(
-                            const_cast<soundtable::AudioModule*>(
-                                moduleForPanel));
+                    const auto* loopModule = dynamic_cast<const soundtable::LoopModule*>(moduleForPanel);
                     if (loopModule == nullptr) {
                         continue;
                     }
 
-                    owner_.ensureLoopFileBrowserInitialised(panelState.moduleId,
-                                                            loopModule);
-                    owner_.rebuildLoopFileBrowserEntries(panelState.moduleId,
-                                                         loopModule);
-
-                    list = owner_.getOrCreateLoopFileList(panelState.moduleId);
+                    list = owner_.getLoopFileList(panelState.moduleId, *loopModule);
                 } else if (panelState.activeTab ==
                            MainComponent::ModulePanelState::Tab::kSettings) {
                     auto* tempoModule =
@@ -2358,20 +2340,12 @@ void InteractionSystem::handlePointerUp(const PointerEvent& event)
 
                 if (panelState.activeTab ==
                     MainComponent::ModulePanelState::Tab::kLoopFiles) {
-                    auto* loopModule =
-                        dynamic_cast<soundtable::LoopModule*>(
-                            const_cast<soundtable::AudioModule*>(
-                                moduleForPanel));
+                    const auto* loopModule = dynamic_cast<const soundtable::LoopModule*>(moduleForPanel);
                     if (loopModule == nullptr) {
                         continue;
                     }
 
-                    owner_.ensureLoopFileBrowserInitialised(panelState.moduleId,
-                                                    loopModule);
-                    owner_.rebuildLoopFileBrowserEntries(panelState.moduleId,
-                                                  loopModule);
-
-                    list = owner_.getOrCreateLoopFileList(panelState.moduleId);
+                    list = owner_.getLoopFileList(panelState.moduleId, *loopModule);
                 } else if (panelState.activeTab ==
                            MainComponent::ModulePanelState::Tab::kSettings) {
                     auto* tempoModule =
@@ -2875,22 +2849,8 @@ void InteractionSystem::handleWheel(const WheelEvent& event)
             }
 
             const auto* moduleForPanel = modIt->second.get();
-            auto* loopModule =
-                dynamic_cast<soundtable::LoopModule*>(
-                    const_cast<soundtable::AudioModule*>(
-                        moduleForPanel));
+            const auto* loopModule = dynamic_cast<const soundtable::LoopModule*>(moduleForPanel);
             if (loopModule != nullptr) {
-                owner_.ensureLoopFileBrowserInitialised(panelState.moduleId,
-                                                       loopModule);
-                owner_.rebuildLoopFileBrowserEntries(panelState.moduleId,
-                                                     loopModule);
-
-                auto* list =
-                    owner_.getOrCreateLoopFileList(panelState.moduleId);
-                if (list == nullptr) {
-                    continue;
-                }
-
                 const auto centrePos =
                     MainComponent::objectTableToScreen(object, bounds);
                 const float cx = centrePos.x;
@@ -2915,7 +2875,9 @@ void InteractionSystem::handleWheel(const WheelEvent& event)
                     continue;
                 }
 
-                list->handleWheelDelta(wheelDelta);
+                if (auto* list = owner_.getLoopFileList(panelState.moduleId, *loopModule)) {
+                    list->handleWheelDelta(wheelDelta);
+                }
                 return;
             }
         }
