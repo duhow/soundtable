@@ -499,6 +499,7 @@ private:
     void startCameraTracker();
     void checkCameraTracker();
     void saveTable();
+    void newTable();
     void dockAllObjects();
     soundtable::ui::TableProject tableProject_;
     juce::TextButton tableMenuButton_{juce::String::fromUTF8("\xe2\x89\xa1")};

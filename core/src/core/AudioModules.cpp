@@ -917,4 +917,55 @@ void SampleplayModule::CycleBank()
   }
 }
 
+std::unique_ptr<AudioModule> CreateModuleWithDefaults(const std::string& type,
+                                                      const std::string& id)
+{
+  if (type == "Oscillator") {
+    return std::make_unique<OscillatorModule>(id);
+  }
+  if (type == "Output") {
+    return std::make_unique<OutputModule>(id);
+  }
+  if (type == "Tonalizer") {
+    return std::make_unique<TonalizerModule>(id);
+  }
+  if (type == "Filter") {
+    return std::make_unique<FilterModule>(id);
+  }
+  if (type == "Volume") {
+    return std::make_unique<VolumeModule>(id);
+  }
+  if (type == "Tempo") {
+    return std::make_unique<TempoModule>(id);
+  }
+  if (type == "Accelerometer") {
+    return std::make_unique<AccelerometerModule>(id);
+  }
+  if (type == "LFO") {
+    return std::make_unique<LfoModule>(id);
+  }
+  if (type == "Sequencer") {
+    return std::make_unique<SequencerModule>(id);
+  }
+  if (type == "Delay") {
+    return std::make_unique<DelayModule>(id);
+  }
+  if (type == "Modulator") {
+    return std::make_unique<ModulatorModule>(id);
+  }
+  if (type == "WaveShaper") {
+    return std::make_unique<WaveShaperModule>(id);
+  }
+  if (type == "Input") {
+    return std::make_unique<InputModule>(id);
+  }
+  if (type == "Loop") {
+    return std::make_unique<LoopModule>(id);
+  }
+  if (type == "Sampleplay") {
+    return std::make_unique<SampleplayModule>(id);
+  }
+  return nullptr;
+}
+
 }  // namespace soundtable

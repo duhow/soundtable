@@ -2,11 +2,14 @@
 
 #include <algorithm>
 #include <string_view>
+#include <utility>
+#include <vector>
+
+#include "core/AudioModules.h"
 
 namespace soundtable {
 
-// Canonical id used for the invisible master Output module.
-inline constexpr const char* MASTER_OUTPUT_ID = "-1";
+// MASTER_OUTPUT_ID comes from core/AudioModules.h.
 
 ObjectInstance::ObjectInstance(const std::int64_t tracking_id,
                                std::string logical_id, const float x,
@@ -529,6 +532,49 @@ void Scene::RemoveObject(const std::int64_t tracking_id)
 {
   if (objects_.erase(tracking_id) != 0U) {
     ++geometryRevision_;
+  }
+}
+
+void Scene::ResetToDefaults()
+{
+  // Snapshot the module types first: rebuilding a module replaces the
+  // unique_ptr stored in the map.
+  std::vector<std::pair<std::string, std::string>> types;
+  types.reserve(modules_.size());
+  for (const auto& [id, module] : modules_) {
+    if (module != nullptr) {
+      types.emplace_back(id, module->module_type());
+    }
+  }
+
+  for (const auto& [id, type] : types) {
+    auto fresh = CreateModuleWithDefaults(type, id);
+    if (fresh == nullptr) {
+      // Unknown type: keep the existing module instead of losing it.
+      continue;
+    }
+    // RemoveModule also drops the connections that referenced the
+    // module, so the reset ends up without links.
+    RemoveModule(id);
+    AddModule(std::move(fresh));
+  }
+
+  // Nothing is set on the table surface: every tangible returns to the
+  // dock at its default pose. The invisible master output stays put.
+  std::vector<std::int64_t> trackingIds;
+  trackingIds.reserve(objects_.size());
+  for (const auto& [trackingId, object] : objects_) {
+    (void)object;
+    trackingIds.push_back(trackingId);
+  }
+  for (const auto trackingId : trackingIds) {
+    const auto it = objects_.find(trackingId);
+    if (it == objects_.end() ||
+        it->second.logical_id() == MASTER_OUTPUT_ID) {
+      continue;
+    }
+    UpsertObject(ObjectInstance(trackingId, it->second.logical_id(), 0.0F,
+                                0.0F, 0.0F, true));
   }
 }
 

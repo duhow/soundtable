@@ -1048,6 +1048,59 @@ int main()
         }
     }
 
+    // New table reset: modules return to their constructor defaults,
+    // connections are dropped and every tangible docks.
+    {
+        Scene resetScene;
+        auto osc = std::make_unique<OscillatorModule>("osc1");
+        osc->SetParameter("freq", 0.9F);
+        osc->set_mode("square");
+        assert(resetScene.AddModule(std::move(osc)));
+        auto filter = std::make_unique<FilterModule>("flt1");
+        filter->SetParameter("freq", 0.1F);
+        assert(resetScene.AddModule(std::move(filter)));
+        assert(resetScene.AddConnection(
+            {.from_module_id = "osc1", .from_port_name = "out",
+             .to_module_id = "flt1", .to_port_name = "in"}));
+        resetScene.UpsertObject(ObjectInstance(10, "osc1", 0.4F, 0.6F, 1.0F));
+        resetScene.UpsertObject(ObjectInstance(11, "flt1", 0.2F, 0.2F, 0.0F));
+
+        resetScene.ResetToDefaults();
+
+        // Modules keep their ids but return to constructor defaults.
+        auto* freshOsc = resetScene.FindModule("osc1");
+        assert(freshOsc != nullptr);
+        assert(freshOsc->module_type() == std::string("Oscillator"));
+        assert(freshOsc->GetParameterOrDefault("freq", 0.0F) == 0.5F);
+        const auto* oscPtr = dynamic_cast<const OscillatorModule*>(freshOsc);
+        assert(oscPtr != nullptr && oscPtr->current_mode() != nullptr &&
+               oscPtr->current_mode()->type == "sine");
+        const auto* freshFilter = resetScene.FindModule("flt1");
+        assert(freshFilter != nullptr &&
+               freshFilter->GetParameterOrDefault("freq", 1.0F) == 0.5F);
+
+        // Connections are gone.
+        assert(resetScene.connections().empty());
+
+        // Nothing is set on the table surface: every tangible docks
+        // at its default pose.
+        assert(resetScene.objects().size() == 2U);
+        for (const auto& [id, object] : resetScene.objects()) {
+            (void)id;
+            assert(object.docked());
+            assert(object.x() == 0.0F && object.y() == 0.0F &&
+                   object.angle_radians() == 0.0F);
+        }
+
+        // The invisible master output stays on the table.
+        resetScene.UpsertObject(
+            ObjectInstance(-1, soundtable::MASTER_OUTPUT_ID, 0.5F, 0.1F, 0.0F));
+        resetScene.ResetToDefaults();
+        const auto masterIt = resetScene.objects().find(-1);
+        assert(masterIt != resetScene.objects().end());
+        assert(!masterIt->second.docked());
+    }
+
     std::cout << "soundtable-core-tests: OK" << std::endl;
     return 0;
 }

@@ -2,6 +2,7 @@
 
 #include <array>
 #include <algorithm>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -185,6 +186,11 @@ class OscillatorModule : public AudioModuleWithEnvelope {
                                 float default_freq = 0.5F,
                                 float default_gain = 0.5F);
 
+         [[nodiscard]] const char* module_type() const override
+         {
+                 return "Oscillator";
+         }
+
          [[nodiscard]] float default_parameter_value(const std::string& name) const override;
 
          // UI-level waveform modes (sine / saw / square / noise).
@@ -217,12 +223,22 @@ class OscillatorModule : public AudioModuleWithEnvelope {
 class OutputModule : public AudioModule {
  public:
          explicit OutputModule(const std::string& id);
+
+         [[nodiscard]] const char* module_type() const override
+         {
+                 return "Output";
+         }
 };
 
 // Tonalizer module (scales/keys).
 class TonalizerModule : public AudioModule {
  public:
          explicit TonalizerModule(const std::string& id);
+
+         [[nodiscard]] const char* module_type() const override
+         {
+                 return "Tonalizer";
+         }
 
          [[nodiscard]] bool is_global_controller() const override
          {
@@ -249,6 +265,11 @@ class FilterModule : public AudioModuleWithEnvelope {
                 float default_cutoff = 0.5F,
                 float default_q = 0.5F
         );
+
+         [[nodiscard]] const char* module_type() const override
+         {
+                 return "Filter";
+         }
 
          [[nodiscard]] float default_parameter_value(
                                                 const std::string& name) const override;
@@ -278,6 +299,11 @@ class VolumeModule : public AudioModule {
  public:
         explicit VolumeModule(const std::string& id);
 
+        [[nodiscard]] const char* module_type() const override
+        {
+                return "Volume";
+        }
+
         [[nodiscard]] bool is_global_controller() const override
         {
                 return true;
@@ -290,6 +316,11 @@ class VolumeModule : public AudioModule {
 class TempoModule : public AudioModule {
  public:
         explicit TempoModule(const std::string& id);
+
+        [[nodiscard]] const char* module_type() const override
+        {
+                return "Tempo";
+        }
 
         [[nodiscard]] bool is_global_controller() const override
         {
@@ -341,12 +372,23 @@ class TempoModule : public AudioModule {
 class AccelerometerModule : public AudioModule {
  public:
         explicit AccelerometerModule(const std::string& id);
+
+        [[nodiscard]] const char* module_type() const override
+        {
+                return "Accelerometer";
+        }
 };
 
 // Low Frequency Oscillator module.
 class LfoModule : public AudioModule {
  public:
         explicit LfoModule(const std::string& id);
+
+        [[nodiscard]] const char* module_type() const override
+        {
+                return "LFO";
+        }
+
         [[nodiscard]] const AudioModuleModes& supported_modes() const override;
 
         // LFO modules expose a dedicated XY control tab where the X
@@ -370,6 +412,12 @@ class SequencerModule : public AudioModule {
          };
 
         explicit SequencerModule(const std::string& id);
+
+        [[nodiscard]] const char* module_type() const override
+        {
+                return "Sequencer";
+        }
+
         [[nodiscard]] const AudioModuleModes& supported_modes() const override;
 
         // Reactable Sequencer version as declared in the .rtp
@@ -428,6 +476,12 @@ class SequencerModule : public AudioModule {
 class DelayModule : public AudioModuleWithEnvelope {
  public:
         explicit DelayModule(const std::string& id);
+
+        [[nodiscard]] const char* module_type() const override
+        {
+                return "Delay";
+        }
+
         [[nodiscard]] float default_parameter_value(const std::string& name) const override;
 
         [[nodiscard]] const AudioModuleModes& supported_modes() const override;
@@ -465,6 +519,11 @@ class ModulatorModule : public AudioModuleWithEnvelope {
  public:
         explicit ModulatorModule(const std::string& id);
 
+        [[nodiscard]] const char* module_type() const override
+        {
+                return "Modulator";
+        }
+
         [[nodiscard]] const AudioModuleModes& supported_modes() const override;
 
          // Mapping between the generic XYControl UI and the Modulator
@@ -486,6 +545,11 @@ class WaveShaperModule : public AudioModuleWithEnvelope {
  public:
         explicit WaveShaperModule(const std::string& id);
 
+        [[nodiscard]] const char* module_type() const override
+        {
+                return "WaveShaper";
+        }
+
          [[nodiscard]] const AudioModuleModes& supported_modes() const override;
 
         // Waveshaper modules expose a dedicated XY control tab where
@@ -506,6 +570,11 @@ class WaveShaperModule : public AudioModuleWithEnvelope {
 class InputModule : public AudioModuleWithEnvelope {
  public:
         explicit InputModule(const std::string& id);
+
+        [[nodiscard]] const char* module_type() const override
+        {
+                return "Input";
+        }
  private:
 };
 
@@ -513,6 +582,11 @@ class InputModule : public AudioModuleWithEnvelope {
 class LoopModule : public AudioModuleWithEnvelope {
  public:
         explicit LoopModule(const std::string& id);
+
+        [[nodiscard]] const char* module_type() const override
+        {
+                return "Loop";
+        }
 
         [[nodiscard]] const AudioModuleModes& supported_modes() const override;
 
@@ -533,6 +607,11 @@ class LoopModule : public AudioModuleWithEnvelope {
 class SampleplayModule : public AudioModule {
  public:
         explicit SampleplayModule(const std::string& id);
+
+        [[nodiscard]] const char* module_type() const override
+        {
+                return "Sampleplay";
+        }
 
         [[nodiscard]] const AudioModuleModes& supported_modes() const override;
         // Instruments as rebuilt from the SoundFont presets. Each
@@ -647,5 +726,12 @@ class SampleplayModule : public AudioModule {
         int channel_{0};
         std::vector<int> default_preset_indices_;
 };
+
+// Creates a fresh module of the given Reactable type (the string
+// returned by AudioModule::module_type()) with the default values set
+// by its constructor. The New table reset uses this to return every
+// module to its empty default. Returns nullptr for unknown types.
+std::unique_ptr<AudioModule> CreateModuleWithDefaults(const std::string& type,
+                                                      const std::string& id);
 
 }  // namespace soundtable

@@ -284,11 +284,29 @@ void TableProject::loadDemo()
         </tangibles><details><title>Demo table</title></details></reactablepatch>)");
 }
 
+void TableProject::clear()
+{
+    title.clear();
+    author.clear();
+    description.clear();
+    tags.clear();
+    artwork = {};
+    performances.clear();
+    recordings.clear();
+}
+
 juce::File TableProject::suggestedSaveFile() const
 {
     const auto directory = source_.existsAsFile() ? source_.getParentDirectory()
         : juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
-    const auto name = source_.existsAsFile() ? source_.getFileNameWithoutExtension() : title;
+    juce::String name;
+    if (source_.existsAsFile()) {
+        name = source_.getFileNameWithoutExtension();
+    } else if (title.isNotEmpty()) {
+        name = title;
+    } else {
+        name = "New table";
+    }
     return directory.getChildFile(name + " - copy" + (archiveEntry_.empty() ? ".rtp" : ".rtz"));
 }
 

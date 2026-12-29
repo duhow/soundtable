@@ -995,6 +995,10 @@ void MainComponent::initialiseTableMenu()
         tableMenuButton_.grabKeyboardFocus();
     };
     tableMenu_.onSave = [this] { saveTable(); };
+    tableMenu_.onNewTable = [this] {
+        newTable();
+        tableMenu_.onClose();
+    };
 #if JUCE_LINUX
     tableMenu_.onCameraTracker = [this] { toggleCameraTracker(); };
     trackingOscReceiver_.setTrackerReadyCallback([this](const juce::String& launchToken) {
@@ -1116,6 +1120,97 @@ void MainComponent::saveTable()
             safe->tableMenu_.setStatus(saved ? "Saved " + destination.getFileName()
                                             : "Could not save the table.");
         });
+}
+
+void MainComponent::newTable()
+{
+    // The scene returns to its empty default: every module is rebuilt
+    // with its constructor values and every tangible returns to the
+    // dock, so nothing is set on the table surface.
+    scene_.ResetToDefaults();
+
+    // Loop samples live in the AudioEngine keyed by module id; the
+    // rebuilt Loop modules start from empty slots.
+    for (const auto& [moduleId, module] : scene_.modules()) {
+        if (module != nullptr &&
+            dynamic_cast<soundtable::LoopModule*>(module.get()) != nullptr) {
+            for (int slot = 0; slot < 4; ++slot) {
+                audioEngine_.clearLoopSample(moduleId, slot);
+            }
+        }
+    }
+    audioEngine_.resetLoopBeatCounter(0U);
+
+    // Session-wide state returns to its empty defaults.
+    mutedConnections_.clear();
+    toggledSpatialHardlinks_.clear();
+    removedSpatialModules_.clear();
+    activeHardlinkCollisions_.clear();
+    lastObjectAngleDegrees_.clear();
+
+    masterColour_ = juce::Colours::white;
+    masterMuted_ = false;
+    bpm_ = 120.0F;
+    bpmLastChangeSeconds_ = 0.0;
+
+    beatPhase_ = 0.0;
+    beatIndex_ = 0;
+    pulses_.clear();
+    sequencerPhase_ = 0.0;
+    sequencerStep_ = 0;
+    sequencerAudioPhase_ = 0.0;
+    sequencerAudioStep_ = 0;
+    sequencerAudioStepCounter_ = 0;
+    transportBeats_ = 0.0;
+    lastPulseStep_ = 0;
+
+    oscillatorSequencerGain_.clear();
+    modulesWithActiveAudio_.clear();
+    moduleVoiceIndex_.clear();
+    connectionVisualSources_.clear();
+    sampleplayRoutedModules_.clear();
+    currentSampleplayFilterModuleId_.clear();
+    currentLoopFilterModuleId_.clear();
+    lastBusFilterLogState_.reset();
+    sampleplayLabelLastChangeSeconds_.clear();
+    loopLabelLastChangeSeconds_.clear();
+    delayNoteOverlays_.clear();
+    loopPlayTrails_.clear();
+
+    audioGraphRevision_.reset();
+    audioGraphGeometryRevision_.reset();
+    spatialRoutingInputs_.reset();
+    activeAudioGraphModules_.clear();
+
+    // Interaction and per-module UI state.
+    draggedObjectId_.reset();
+    sideControlObjectId_ = 0;
+    sideControlKind_ = SideControlKind::kNone;
+    modeControlObjectId_ = 0;
+    modeDragStartLocal_ = {};
+    modeDragActive_ = false;
+    modeDragProgress_ = 0.0F;
+    modeSelection_ = ModeSelectionState{};
+    activeConnectionHold_.reset();
+    activePanelDrag_.reset();
+    isCutModeActive_ = false;
+    isDraggingDockScroll_ = false;
+    touchCutConnections_.clear();
+    touchCutObjects_.clear();
+    touchCurrentlyIntersectingConnections_.clear();
+    touchCurrentlyIntersectingObjects_.clear();
+    touchTrail_.clear();
+    modulePanels_.clear();
+    loopFileBrowsers_.clear();
+    loopFileLists_.clear();
+    tempoPresetLists_.clear();
+    xyControls_.clear();
+    dockScrollOffset_ = 0.0F;
+
+    // The project metadata of a new table starts empty.
+    tableProject_.clear();
+
+    repaint();
 }
 
 void MainComponent::dockAllObjects()

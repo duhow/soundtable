@@ -38,19 +38,20 @@ TableMenu::TableMenu(const TableProject& project) : project_(project)
     list_.setColour(juce::TextEditor::outlineColourId, kSeparatorColour);
     list_.onEscapeKey = [this] { closeOrGoBack(); };
 
-    for (auto* button : {&back_, &preview_, &save_, &performances_, &recordings_, &remove_,
+    for (auto* button : {&back_, &preview_, &newTable_, &save_, &performances_, &recordings_, &remove_,
                          &cameraSettings_, &cameraTracker_}) {
         button->setColour(juce::TextButton::buttonColourId, juce::Colour(0xff2a3851));
         button->setColour(juce::TextButton::textColourOffId, juce::Colours::white);
     }
     addAndMakeVisible(back_);
     addChildComponent(cameraPreferences_);
-    for (auto* button : {&preview_, &save_, &performances_, &recordings_, &remove_,
+    for (auto* button : {&preview_, &newTable_, &save_, &performances_, &recordings_, &remove_,
                          &cameraSettings_, &cameraTracker_}) {
         overview_.addAndMakeVisible(*button);
     }
     back_.onClick = [this] { closeOrGoBack(); };
     preview_.onClick = [this] { setPage(Page::preview); };
+    newTable_.onClick = [this] { if (onNewTable) onNewTable(); };
     performances_.onClick = [this] { setPage(Page::performances); };
     recordings_.onClick = [this] { setPage(Page::recordings); };
     save_.onClick = [this] { if (onSave) onSave(); };
@@ -201,7 +202,7 @@ int TableMenu::layoutOverview(int width)
         y += static_cast<int>(height) + 10;
     }
 
-    for (auto* button : {&save_, &performances_, &recordings_, &remove_}) {
+    for (auto* button : {&newTable_, &save_, &performances_, &recordings_, &remove_}) {
         if (button->isVisible()) {
             button->setBounds(0, y, width, 34);
             y += 34 + kRowGap;

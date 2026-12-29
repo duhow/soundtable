@@ -15,6 +15,10 @@ public:
               const ReactablePatchMetadata& metadata);
     void loadDemo();
 
+    // Resets the project metadata to the empty defaults of a new
+    // table. The source document is kept so saving stays available.
+    void clear();
+
     [[nodiscard]] juce::File suggestedSaveFile() const;
     [[nodiscard]] bool canSave() const { return document_ != nullptr; }
     [[nodiscard]] bool save(const juce::File& destination, const Scene& scene,

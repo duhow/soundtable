@@ -20,6 +20,7 @@ public:
     bool keyPressed(const juce::KeyPress& key) override;
 
     std::function<void()> onClose;
+    std::function<void()> onNewTable;
     std::function<void()> onSave;
     std::function<void()> onCameraTracker;
     std::function<void()> onRemoveObjects;
@@ -53,6 +54,7 @@ private:
     CameraPreferences cameraPreferences_;
     juce::TextButton back_{"Back"};
     juce::TextButton preview_{"Open table preview"};
+    juce::TextButton newTable_{"New table"};
     juce::TextButton save_{"Save table"};
     juce::TextButton performances_{"List performances"};
     juce::TextButton recordings_{"Audio recordings"};

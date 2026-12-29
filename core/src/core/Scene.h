@@ -104,6 +104,11 @@ class AudioModule {
 
   [[nodiscard]] const std::string& id() const { return id_; }
   [[nodiscard]] ModuleType type() const { return type_; }
+
+  // Stable Reactable type name (e.g. "Oscillator", "Filter"). Concrete
+  // modules override this; the New table reset uses it to map a type
+  // back to its module constructor.
+  [[nodiscard]] virtual const char* module_type() const { return ""; }
   [[nodiscard]] bool produces_audio() const { return produces_audio_; }
   [[nodiscard]] bool consumes_audio() const { return consumes_audio_; }
   [[nodiscard]] bool produces_midi() const { return produces_midi_; }
@@ -377,6 +382,13 @@ class Scene {
   void UpsertObject(const ObjectInstance& object);
   [[nodiscard]] bool DockObject(std::int64_t tracking_id);
   void RemoveObject(std::int64_t tracking_id);
+
+  // Returns every module to the default values set by its constructor
+  // and docks every tangible object, leaving the table surface empty.
+  // Modules keep their ids; connections are dropped together with the
+  // modules they referenced. The invisible master Output object is
+  // left untouched.
+  void ResetToDefaults();
 
   using ModuleStore =
       std::unordered_map<std::string, std::unique_ptr<AudioModule>>;
