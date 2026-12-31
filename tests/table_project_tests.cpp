@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <filesystem>
 
 namespace {
 
@@ -113,6 +114,73 @@ void checkArchive(const juce::File& dir, const soundtable::Scene& scene)
         root.getFullPathName().toStdString(), restored, &metadata, nullptr));
     checkSavedScene(restored, metadata);
 }
+
+void checkArchiveContainment(const juce::File& dir)
+{
+    const auto root = dir.getChildFile("contained");
+    assert(root.createDirectory().wasOk());
+    const auto patch = dir.getChildFile("Demo.rtp");
+    const auto mix = dir.getChildFile("Mix.wav");
+
+    {
+        const auto rtz = dir.getChildFile("Unsafe.rtz");
+        {
+            juce::ZipFile::Builder zip;
+            zip.addFile(patch, 0, "../Evil.rtp");
+            auto stream = rtz.createOutputStream();
+            assert(stream != nullptr && zip.writeToStream(*stream, nullptr));
+        }
+        soundtable::Scene scene;
+        soundtable::ReactablePatchMetadata metadata;
+        std::string error;
+        assert(!soundtable::LoadReactableSessionFromRtz(
+            rtz.getFullPathName().toStdString(),
+            root.getFullPathName().toStdString(), scene, &metadata, &error,
+            nullptr));
+        assert(!root.getChildFile("Evil.rtp").exists());
+    }
+
+    {
+        const std::filesystem::path rootFs =
+            root.getFullPathName().toStdString();
+        std::filesystem::create_directories(rootFs / "Samples");
+        std::filesystem::create_directory_symlink(rootFs,
+                                                  rootFs / "Samples" / "link");
+
+        const auto rtz = dir.getChildFile("UnsafeSamples.rtz");
+        {
+            juce::ZipFile::Builder zip;
+            zip.addFile(patch, 0, "Demo.rtp");
+            zip.addFile(mix, 0, "Demo/keep.wav");
+            zip.addFile(mix, 0, "Demo/../../escape.wav");
+            zip.addFile(mix, 0, "Demo/link/through.wav");
+            auto stream = rtz.createOutputStream();
+            assert(stream != nullptr && zip.writeToStream(*stream, nullptr));
+        }
+        soundtable::Scene scene;
+        soundtable::ReactablePatchMetadata metadata;
+        std::string error;
+        assert(soundtable::LoadReactableSessionFromRtz(
+            rtz.getFullPathName().toStdString(),
+            root.getFullPathName().toStdString(), scene, &metadata, &error,
+            nullptr));
+        assert(root.getChildFile("Sessions").getChildFile("Demo.rtp")
+                   .existsAsFile());
+        assert(root.getChildFile("Samples").getChildFile("keep.wav")
+                   .existsAsFile());
+        assert(!dir.getChildFile("escape.wav").exists());
+        assert(!std::filesystem::exists(rootFs / "through.wav"));
+
+        const auto sessionsText = (rootFs / "Sessions").string();
+        const auto samplesText = (rootFs / "Samples").string();
+        for (const auto& entry :
+             std::filesystem::recursive_directory_iterator(rootFs)) {
+            const auto text = entry.path().string();
+            assert(text.rfind(sessionsText, 0U) == 0U ||
+                   text.rfind(samplesText, 0U) == 0U);
+        }
+    }
+}
 #endif
 
 }  // namespace
@@ -169,6 +237,7 @@ int main()
     assert(project.recordings.size() == 1);
 #if defined(SOUNDTABLE_HAVE_LIBZIP)
     checkArchive(dir, scene);
+    checkArchiveContainment(dir);
 #endif
     return 0;
 }

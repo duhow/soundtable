@@ -2,9 +2,88 @@
 
 #include <cstdlib>
 #include <iostream>
+#include <limits.h>
 #include <zip.h>
 
 namespace soundtable {
+namespace {
+
+bool IsContainedEntryName(const std::string& entryName)
+{
+    if (entryName.empty() || entryName.front() == '/' ||
+        entryName.front() == '\\') {
+        return false;
+    }
+
+    int depth = 0;
+    std::string component;
+    for (std::size_t i = 0; i <= entryName.size(); ++i) {
+        const bool isEnd = i == entryName.size();
+        if (!isEnd && entryName[i] != '/' && entryName[i] != '\\') {
+            component.push_back(entryName[i]);
+            continue;
+        }
+        if (component.empty() || component == ".") {
+            component.clear();
+            continue;
+        }
+        if (component == "..") {
+            if (depth == 0) {
+                return false;
+            }
+            --depth;
+        } else {
+            ++depth;
+        }
+        component.clear();
+    }
+    return true;
+}
+
+#if !defined(_WIN32)
+bool ResolvesInsideResourceDir(const std::string& resourceDir,
+                               const juce::File& target)
+{
+    juce::File ancestor = target;
+    while (!ancestor.exists() && ancestor != juce::File()) {
+        ancestor = ancestor.getParentDirectory();
+    }
+    if (ancestor == juce::File()) {
+        return true;
+    }
+
+    char rootBuf[PATH_MAX];
+    char ancestorBuf[PATH_MAX];
+    if (::realpath(resourceDir.c_str(), rootBuf) == nullptr) {
+        return true;
+    }
+    if (::realpath(ancestor.getFullPathName().toRawUTF8(), ancestorBuf) ==
+        nullptr) {
+        return true;
+    }
+
+    const std::string rootText(rootBuf);
+    const std::string ancestorText(ancestorBuf);
+    if (ancestorText == rootText) {
+        return true;
+    }
+    return ancestorText.rfind(rootText + "/", 0U) == 0U;
+}
+#endif
+
+bool EntryResolvesInside(const std::string& resourceDir,
+                         const juce::File& target)
+{
+#if defined(_WIN32)
+    (void)resourceDir;
+    (void)target;
+    return true;
+#else
+    return ResolvesInsideResourceDir(resourceDir, target);
+#endif
+}
+
+}  // namespace
 
 bool ResourceManager::initialize()
 {
@@ -162,6 +241,14 @@ bool ResourceManager::extractResourcesZip(const juce::File& zipFile)
 
         const juce::String entryName(stat.name);
         const juce::File targetFile = juce::File(resourcePath).getChildFile(entryName);
+
+        if (!IsContainedEntryName(stat.name) ||
+            !EntryResolvesInside(resourceDir_, targetFile)) {
+            juce::Logger::writeToLog(
+                "[ResourceManager] Skipping ZIP entry outside resource "
+                "directory: " + entryName);
+            continue;
+        }
 
         // If the entry is a directory (ends with /), create it.
         if (entryName.endsWithChar('/')) {

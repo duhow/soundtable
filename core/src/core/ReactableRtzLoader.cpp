@@ -258,6 +258,58 @@ bool WriteFilePossiblySkippingIdentical(const fs::path& destPath,
   return true;
 }
 
+bool IsLexicallyContained(const fs::path& relative)
+{
+  if (relative.is_absolute()) {
+    return false;
+  }
+
+  int depth = 0;
+  for (const auto& part : relative) {
+    const std::string text = part.string();
+    if (text.empty() || text == ".") {
+      continue;
+    }
+    if (text == "..") {
+      if (depth == 0) {
+        return false;
+      }
+      --depth;
+      continue;
+    }
+    ++depth;
+  }
+  return true;
+}
+
+bool ResolvesInsideRoot(const fs::path& root, const fs::path& target)
+{
+  std::error_code ec;
+  const fs::path rootReal = fs::weakly_canonical(root, ec);
+  if (ec) {
+    return true;  // Unresolvable root: lexical containment already passed.
+  }
+
+  const fs::path parentReal = fs::weakly_canonical(target.parent_path(), ec);
+  if (ec) {
+    return true;
+  }
+
+  if (parentReal == rootReal) {
+    return true;
+  }
+
+  const std::string prefix = rootReal.string() + fs::path::preferred_separator;
+  return parentReal.string().rfind(prefix, 0U) == 0U;
+}
+
+bool StaysInsideRoot(const fs::path& root, const std::string& relative,
+                     const fs::path& target)
+{
+  return IsLexicallyContained(fs::path(relative)) &&
+         ResolvesInsideRoot(root, target);
+}
+
 #endif  // SOUNDTABLE_HAVE_LIBZIP
 
 }  // namespace
@@ -447,6 +499,15 @@ bool LoadReactableSessionFromRtz(const std::string& rtz_path,
       RtpFilenamesUseBaseFolder(rtpData, rtpBaseName);
 
   const fs::path rtpDest = sessionsDir / rtpEntryName;
+  if (!StaysInsideRoot(sessionsDir, rtpEntryName, rtpDest)) {
+    zip_close(archive);
+    if (error_message != nullptr) {
+      *error_message =
+          "RTZ archive entry escapes the Sessions directory: " + rtpEntryName;
+    }
+    return false;
+  }
+
   if (!WriteFilePossiblySkippingIdentical(rtpDest, rtpData, ioError)) {
     zip_close(archive);
     if (error_message != nullptr) {
@@ -576,6 +637,11 @@ bool LoadReactableSessionFromRtz(const std::string& rtz_path,
       continue;
     }
 
+    const fs::path dest = samplesDir / relativeSubPath;
+    if (!StaysInsideRoot(samplesDir, relativeSubPath, dest)) {
+      continue;
+    }
+
     std::vector<unsigned char> data;
     if (!ExtractEntryToMemory(archive, i, data, ioError)) {
       zip_close(archive);
@@ -600,7 +666,6 @@ bool LoadReactableSessionFromRtz(const std::string& rtz_path,
     //   Samples/<filename>
     // as expected by loadLoopSamples.
     (void)useProjectDirMapping;
-    const fs::path dest = samplesDir / relativeSubPath;
 
     if (!WriteFilePossiblySkippingIdentical(dest, data, ioError)) {
       zip_close(archive);

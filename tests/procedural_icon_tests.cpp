@@ -5,10 +5,12 @@
 // arrow helper fills exactly the triangle through its three points.
 
 #include <cassert>
+#include <cstdlib>
 
 #include <juce_graphics/juce_graphics.h>
 
 #include "MainComponentHelpers.h"
+#include "ResourceManager.h"
 
 using namespace soundtable::ui;
 
@@ -175,6 +177,52 @@ void testDashedConnectionMatchesPreviousStyle()
     }
 }
 
+void testResourceZipContainment()
+{
+    const juce::File tempRoot = juce::File::getSpecialLocation(
+                                   juce::File::tempDirectory)
+                                    .getChildFile("soundtable-resource-containment");
+    tempRoot.deleteRecursively();
+    assert(tempRoot.createDirectory().wasOk());
+    const juce::File dataHome = tempRoot.getChildFile("data");
+    assert(dataHome.createDirectory().wasOk());
+
+    const juce::String previousCwd =
+        juce::File::getCurrentWorkingDirectory().getFullPathName();
+    const char* previousXdg = std::getenv("XDG_DATA_HOME");
+    const juce::String previousXdgValue =
+        previousXdg != nullptr ? juce::String(previousXdg) : juce::String();
+
+    assert(dataHome.setAsCurrentWorkingDirectory());
+    setenv("XDG_DATA_HOME", dataHome.getFullPathName().toRawUTF8(), 1);
+
+    const juce::File payload = tempRoot.getChildFile("payload.txt");
+    assert(payload.replaceWithText("resource"));
+    {
+        const juce::File zip = dataHome.getChildFile("reactableresources.zip");
+        juce::ZipFile::Builder builder;
+        builder.addFile(payload, 0, "ok.txt");
+        builder.addFile(payload, 0, "../escape.txt");
+        builder.addFile(payload, 0, "sub/../../out.txt");
+        auto stream = zip.createOutputStream();
+        assert(stream != nullptr && builder.writeToStream(*stream, nullptr));
+    }
+
+    assert(soundtable::ResourceManager::getInstance().initialize());
+    const juce::File resourceDir = dataHome.getChildFile("soundtable");
+    assert(resourceDir.getChildFile("ok.txt").existsAsFile());
+    assert(!dataHome.getChildFile("escape.txt").exists());
+    assert(!tempRoot.getChildFile("out.txt").exists());
+
+    if (previousXdg != nullptr) {
+        setenv("XDG_DATA_HOME", previousXdgValue.toRawUTF8(), 1);
+    } else {
+        unsetenv("XDG_DATA_HOME");
+    }
+    assert(juce::File(previousCwd).setAsCurrentWorkingDirectory());
+    tempRoot.deleteRecursively();
+}
+
 int main()
 {
     testReturnContract();
@@ -183,5 +231,6 @@ int main()
     testWaveAndFilterStrokePresent();
     testFillTriangleArrow();
     testDashedConnectionMatchesPreviousStyle();
+    testResourceZipContainment();
     return 0;
 }
