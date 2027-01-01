@@ -3,16 +3,14 @@
 #include <algorithm>
 #include <cmath>
 
+#include "MainComponent_PanelWidgets.h"
+
 namespace {
 
 using soundtable::OscillatorModule;
 
 constexpr int kRowCount = 5;
 constexpr float kRowSpacing = 1.0F;
-// Padding inside the slider rows for the title (left) and the value
-// readout (right). The whole row acts as the slider rectangle.
-constexpr float kSliderTextPadding = 5.0F;
-constexpr float kSliderMarkerWidth = 1.5F;
 
 // Selector and waveform highlight palette. Red is reserved for the
 // selector cells (light red while the selected sub-oscillator
@@ -97,66 +95,6 @@ void drawWaveformGlyph(juce::Graphics& g,
     g.strokePath(path,
                  juce::PathStrokeType(1.3F, juce::PathStrokeType::curved,
                                       juce::PathStrokeType::rounded));
-}
-
-// Draw one slider row as a full-width rectangle: subtle track, value
-// fill starting from the left edge (or from the centre for centred
-// sliders), a marker line at the current value, the row title inside
-// on the left and the numeric readout inside on the right.
-void drawSliderRow(juce::Graphics& g,
-                   const juce::Rectangle<float>& row,
-                   const float value01, const bool centreBased,
-                   const juce::String& title,
-                   const juce::String& valueText)
-{
-    const float clamped01 = juce::jlimit(0.0F, 1.0F, value01);
-
-    g.setColour(juce::Colours::white.withAlpha(0.10F));
-    g.fillRoundedRectangle(row, 2.0F);
-
-    const float centreX = row.getCentreX();
-    const float markerX = row.getX() + clamped01 * row.getWidth();
-
-    juce::Rectangle<float> fill;
-    if (centreBased) {
-        fill = juce::Rectangle<float>(
-            std::min(centreX, markerX), row.getY(),
-            std::fabs(markerX - centreX), row.getHeight());
-    } else {
-        fill = juce::Rectangle<float>(row.getX(), row.getY(),
-                                      markerX - row.getX(),
-                                      row.getHeight());
-    }
-    if (fill.getWidth() > 0.5F) {
-        g.setColour(juce::Colours::white.withAlpha(0.30F));
-        g.fillRoundedRectangle(fill, 2.0F);
-    }
-
-    if (centreBased) {
-        g.setColour(juce::Colours::white.withAlpha(0.30F));
-        g.fillRect(centreX - 0.5F, row.getY(), 1.0F,
-                   row.getHeight());
-    }
-
-    g.setColour(juce::Colours::white.withAlpha(0.85F));
-    g.fillRect(markerX - kSliderMarkerWidth * 0.5F, row.getY(),
-               kSliderMarkerWidth, row.getHeight());
-
-    g.setColour(juce::Colours::white.withAlpha(0.9F));
-    g.setFont(juce::Font(12.0F));
-
-    const juce::Rectangle<float> titleBounds(
-        row.getX() + kSliderTextPadding, row.getY(),
-        row.getWidth() * 0.55F, row.getHeight());
-    g.drawFittedText(title, titleBounds.toNearestInt(),
-                     juce::Justification::centredLeft, 1);
-
-    const float valueZone = row.getWidth() * 0.35F;
-    const juce::Rectangle<float> valueBounds(
-        row.getRight() - kSliderTextPadding - valueZone, row.getY(),
-        valueZone, row.getHeight());
-    g.drawFittedText(valueText, valueBounds.toNearestInt(),
-                     juce::Justification::centredRight, 1);
 }
 
 }  // namespace
@@ -442,16 +380,18 @@ void paintModuleSubOscillatorView(
     // detune readouts keep one decimal; transpose is an integer.
     const float amplitude =
         amplitudes[static_cast<std::size_t>(selected)];
-    drawSliderRow(g, geom.amplitudeRow, amplitude, false, "Amplitude",
-                  juce::String(amplitude, 1));
+    soundtable::ui::drawPanelSliderRow(
+        g, geom.amplitudeRow, amplitude, false, "Amplitude",
+        juce::String(amplitude, 1));
 
     const float detune = module.sub_detune(selected);
-    drawSliderRow(g, geom.detuneRow,
-                  juce::jmap(detune, -20.0F, 20.0F, 0.0F, 1.0F), true,
-                  "Detune", juce::String(detune, 1));
+    soundtable::ui::drawPanelSliderRow(
+        g, geom.detuneRow,
+        juce::jmap(detune, -20.0F, 20.0F, 0.0F, 1.0F), true,
+        "Detune", juce::String(detune, 1));
 
     const int transpose = module.sub_transpose(selected);
-    drawSliderRow(
+    soundtable::ui::drawPanelSliderRow(
         g, geom.transposeRow,
         juce::jmap(static_cast<float>(transpose), -24.0F, 24.0F, 0.0F,
                    1.0F),

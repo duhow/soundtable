@@ -677,6 +677,10 @@ private:
         // The index identifies the slider: 0 = amplitude, 1 = detune,
         // 2 = transpose.
         kSubOscillatorSlider,
+        // Continuous drag on one of the Oscillator Bite/Sweep
+        // sliders in the cog tab. The index identifies the slider:
+        // 0 = bite, 1 = sweep.
+        kOscSettingSlider,
     };
 
     struct ActivePanelDrag {

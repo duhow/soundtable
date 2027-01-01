@@ -3,6 +3,7 @@
 #include "AudioEngine.h"
 #include "MainComponent.h"
 #include "MainComponent_ModulePanelEnvelope.h"
+#include "MainComponent_ModulePanelOscSettings.h"
 #include "MainComponent_ModulePanelSubOscillators.h"
 #include "MainComponentHelpers.h"
 #include "core/AudioModules.h"
@@ -392,6 +393,40 @@ void InteractionSystem::handlePointerDown(const PointerEvent& event)
                     panelState.moduleId,
                     -1};
                 return;
+            }
+
+            // Settings (cog) tab on an Oscillator: the Bite and Sweep
+            // sliders act as continuous drags.
+            if (panelState.activeTab ==
+                    MainComponent::ModulePanelState::Tab::kSettings &&
+                moduleForPanel != nullptr) {
+                auto* oscModule =
+                    dynamic_cast<soundtable::OscillatorModule*>(
+                        const_cast<soundtable::AudioModule*>(
+                            moduleForPanel));
+                if (oscModule != nullptr) {
+                    const auto hit = hitTestModuleOscSettings(
+                        panelBounds, localPos);
+
+                    if (hit.kind == ModuleOscSettingsHitKind::kBite ||
+                        hit.kind == ModuleOscSettingsHitKind::kSweep) {
+                        const int sliderIndex =
+                            hit.kind == ModuleOscSettingsHitKind::kBite
+                                ? 0
+                                : 1;
+                        applyModuleOscSettingsSliderValue(
+                            *oscModule, sliderIndex, hit.value01);
+                        owner_.activePanelDrag_ =
+                            MainComponent::ActivePanelDrag{
+                                MainComponent::PanelDragKind::
+                                    kOscSettingSlider,
+                                panelState.moduleId,
+                                sliderIndex};
+                        owner_.requestSceneRepaint();
+                        return;
+                    }
+                    continue;
+                }
             }
 
             // Tempo settings tab: start interaction inside the BPM
@@ -1893,6 +1928,73 @@ void InteractionSystem::handlePointerDrag(const PointerEvent& event)
                                                         selectedSub,
                                                         dragState.index,
                                                         value01);
+                    owner_.requestSceneRepaint();
+                    return;
+                }
+            }
+        }
+    }
+
+    // Continuous Bite/Sweep slider adjustment while dragging, same
+    // gesture ownership rules as the Suboscillators sliders.
+    if (owner_.activePanelDrag_.has_value() &&
+        owner_.activePanelDrag_->kind ==
+            MainComponent::PanelDragKind::kOscSettingSlider) {
+        const MainComponent::ActivePanelDrag dragState =
+            *owner_.activePanelDrag_;
+        if (!dragState.moduleId.empty() &&
+            (dragState.index == 0 || dragState.index == 1)) {
+            const auto& objects = owner_.scene_.objects();
+            const auto& modules = owner_.scene_.modules();
+
+            const auto modIt = modules.find(dragState.moduleId);
+            if (modIt != modules.end() && modIt->second != nullptr) {
+                auto* oscModule = dynamic_cast<soundtable::OscillatorModule*>(
+                    modIt->second.get());
+
+                const soundtable::ObjectInstance* panelObject = nullptr;
+                for (const auto& [id, obj] : objects) {
+                    juce::ignoreUnused(id);
+                    if (obj.logical_id() == dragState.moduleId &&
+                        !obj.docked() && owner_.isInsideMusicArea(obj)) {
+                        panelObject = &obj;
+                        break;
+                    }
+                }
+
+                if (oscModule != nullptr && panelObject != nullptr) {
+                    const auto centrePos = MainComponent::objectTableToScreen(
+                        *panelObject, bounds);
+                    const float cx = centrePos.x;
+                    const float cy = centrePos.y;
+
+                    const float rotationAngle =
+                        owner_.moduleControlRotation(*panelObject);
+
+                    juce::Point<float> localPos = position;
+                    if (rotationAngle != 0.0F) {
+                        localPos = localPos.transformedBy(
+                            juce::AffineTransform::rotation(
+                                -rotationAngle, cx, cy));
+                    }
+
+                    const auto panelBounds =
+                        owner_.getModulePanelBounds(*panelObject, bounds);
+                    const auto geom =
+                        computeModuleOscSettingsGeometry(panelBounds);
+
+                    const juce::Rectangle<float>& slider =
+                        dragState.index == 0 ? geom.biteRow
+                                             : geom.sweepRow;
+
+                    const float value01 = juce::jlimit(
+                        0.0F, 1.0F,
+                        juce::jmap(localPos.x, slider.getX(),
+                                   slider.getRight(), 0.0F, 1.0F));
+
+                    applyModuleOscSettingsSliderValue(*oscModule,
+                                                      dragState.index,
+                                                      value01);
                     owner_.requestSceneRepaint();
                     return;
                 }

@@ -136,6 +136,8 @@ target_sources(${PROJECT_NAME}
         src/MainComponent_LoopFileBrowser.h
         src/MainComponent_ModulePanelEnvelope.cpp
         src/MainComponent_ModulePanelEnvelope.h
+        src/MainComponent_ModulePanelOscSettings.cpp
+        src/MainComponent_ModulePanelOscSettings.h
         src/MainComponent_ModulePanelSubOscillators.cpp
         src/MainComponent_ModulePanelSubOscillators.h
         src/MainComponent_TextScroll.cpp

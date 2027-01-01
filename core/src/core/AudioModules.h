@@ -321,6 +321,22 @@ class OscillatorModule : public AudioModuleWithEnvelope {
          // parameters above (including "sub_tonalizer").
          [[nodiscard]] static bool is_sub_parameter(const std::string& name);
 
+         // ------------------------------------------------------------------
+         // Bite / Sweep settings (cog tab, Oscillator only)
+         //
+         // Both live in the generic parameter store ("bite", "sweep")
+         // so table saving and .rtp loading round-trip them. Bite in
+         // [0, 1] mixes a flanger-like modulated comb into the voice;
+         // sweep in [0, 1] glides the voice pitch between notes. Both
+         // default to 0 (neutral).
+         // ------------------------------------------------------------------
+
+         [[nodiscard]] float bite() const;
+         void set_bite(float value01);
+
+         [[nodiscard]] float sweep() const;
+         void set_sweep(float value01);
+
          // When enabled, rotation-driven pitch changes for this
          // Oscillator are quantised to exact MIDI notes using the
          // same semitone grid as the pitch UI, rather than mapping

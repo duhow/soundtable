@@ -112,6 +112,23 @@ target_compile_definitions(soundtable-suboscillator-tests
 )
 add_test(NAME soundtable-suboscillator-tests COMMAND soundtable-suboscillator-tests)
 
+# Bite/Sweep settings on the Oscillator cog tab: model clamping,
+# slider mapping, hit-testing and table save/load round-trip.
+add_executable(soundtable-osc-settings-tests
+    osc_settings_tests.cpp
+    ../core/src/TableProject.cpp
+    ../core/src/MainComponent_ModulePanelOscSettings.cpp
+)
+target_link_libraries(soundtable-osc-settings-tests
+    PRIVATE
+        soundtable-core-lib juce::juce_graphics
+)
+target_compile_definitions(soundtable-osc-settings-tests
+    PRIVATE
+        JUCE_USE_CURL=0
+)
+add_test(NAME soundtable-osc-settings-tests COMMAND soundtable-osc-settings-tests)
+
 # Regression probe for the Envelope panel sustain-bar helpers: the
 # sustain level must be editable on fresh modules with empty envelope
 # points.

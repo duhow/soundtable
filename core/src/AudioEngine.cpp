@@ -402,6 +402,8 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                    SubOscillatorControls::kMaxSubOscillators>
             subOsc;
         bool subTonality;
+        float bite;
+        float sweep;
     };
     std::array<VoiceBlockControls, kMaxVoices> voiceControls;
     bool pendingRetrigger[kMaxVoices]{};
@@ -433,6 +435,10 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
             serial == nullptr && voice.filter.apply(sampleRate_, filters_[v]),
             {},
             voice.subTonality.load(std::memory_order_relaxed),
+            juce::jlimit(0.0F, 1.0F,
+                         voice.bite.load(std::memory_order_relaxed)),
+            juce::jlimit(0.0F, 1.0F,
+                         voice.sweep.load(std::memory_order_relaxed)),
         };
         for (int s = 0;
              s < SubOscillatorControls::kMaxSubOscillators; ++s) {
@@ -1292,9 +1298,32 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                 const auto voiceIndex = static_cast<std::size_t>(v);
                 const auto& controls = voiceControls[voiceIndex];
                 const auto& sequenced = sequencedVoices_[voiceIndex];
-                const double freq = sequenced.frequencyHz > 0.0
+                const double targetFreq = sequenced.frequencyHz > 0.0
                     ? sequenced.frequencyHz
                     : controls.frequency;
+
+                // Sweep (portamento): glide the voice pitch towards
+                // the target note with a time constant proportional
+                // to the sweep value. At sweep 0 the pitch jumps
+                // instantly; repeating the same note leaves the glide
+                // unchanged, so the voice keeps sounding the same.
+                if (targetFreq > 0.0) {
+                    if (glideFreq_[v] <= 0.0) {
+                        glideFreq_[v] = targetFreq;
+                    }
+                    if (controls.sweep <= 0.0F) {
+                        glideFreq_[v] = targetFreq;
+                    } else {
+                        constexpr double kSweepMaxTauSeconds = 0.4;
+                        const double tau =
+                            kSweepMaxTauSeconds *
+                            static_cast<double>(controls.sweep);
+                        const double alpha = 1.0 - std::exp(-dt / tau);
+                        glideFreq_[v] +=
+                            (targetFreq - glideFreq_[v]) * alpha;
+                    }
+                }
+                const double freq = glideFreq_[v];
                 const float targetLevel = sequenced.gain >= 0.0F
                     ? voiceSequences[voiceIndex]->levelForGain(sequenced.gain)
                     : controls.level;
@@ -1417,6 +1446,58 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
 
                         raw += subControls.amplitude * subSample;
                     }
+                }
+
+                // Bite: mix a flanger-like modulated comb into the
+                // voice. A short delay line swept by a slow LFO
+                // brightens and swirls the waveform (the square wave
+                // gains even and upper harmonics); bite 0 bypasses
+                // the effect entirely.
+                if (controls.bite > 0.0F && freq > 0.0) {
+                    constexpr double kFlangerBaseSeconds = 0.001;
+                    constexpr double kFlangerDepthSeconds = 0.0015;
+                    constexpr double kFlangerLfoHz = 0.8;
+                    constexpr float kFlangerFeedback = 0.5F;
+
+                    float* const buf = flangerBuffers_[v];
+                    const int write = flangerWrite_[v];
+
+                    flangerLfoPhase_[v] += dt * kFlangerLfoHz;
+                    if (flangerLfoPhase_[v] >= 1.0) {
+                        flangerLfoPhase_[v] -= 1.0;
+                    }
+                    const double lfo = 0.5 -
+                        0.5 * std::cos(
+                            juce::MathConstants<double>::twoPi *
+                            flangerLfoPhase_[v]);
+                    const double delaySamples =
+                        (kFlangerBaseSeconds +
+                             kFlangerDepthSeconds * lfo) *
+                        renderSampleRate;
+
+                    const double wrapped =
+                        std::fmod(write - delaySamples +
+                                      static_cast<double>(
+                                          kFlangerBufferSamples),
+                                  static_cast<double>(
+                                      kFlangerBufferSamples));
+                    const int i0 = static_cast<int>(std::floor(wrapped));
+                    const int i1 =
+                        (i0 + 1) % kFlangerBufferSamples;
+                    const double frac = wrapped - std::floor(wrapped);
+                    const float delayed = static_cast<float>(
+                        buf[static_cast<std::size_t>(i0)] *
+                            (1.0F - static_cast<float>(frac)) +
+                        buf[static_cast<std::size_t>(i1)] *
+                            static_cast<float>(frac));
+
+                    const float dry = raw;
+                    const float wet = controls.bite * 0.5F;
+                    raw = dry * (1.0F - wet) + wet * delayed;
+                    buf[static_cast<std::size_t>(write)] =
+                        dry + kFlangerFeedback * delayed;
+                    flangerWrite_[v] =
+                        (write + 1) % kFlangerBufferSamples;
                 }
 
                 // Apply optional per-voice filter via JUCE's
@@ -2513,6 +2594,20 @@ void AudioEngine::setVoiceSubOscillators(
             std::memory_order_relaxed);
     }
     voice.subTonality.store(controls.tonality, std::memory_order_relaxed);
+}
+
+void AudioEngine::setVoiceBiteSweep(const int index, const float bite,
+                                    const float sweep)
+{
+    if (index < 0 || index >= kMaxVoices) {
+        return;
+    }
+
+    auto& voice = voices_[index];
+    voice.bite.store(juce::jlimit(0.0F, 1.0F, bite),
+                     std::memory_order_relaxed);
+    voice.sweep.store(juce::jlimit(0.0F, 1.0F, sweep),
+                      std::memory_order_relaxed);
 }
 
 void AudioEngine::setTonalizerScale(const int key,

@@ -1264,6 +1264,9 @@ void MainComponent::updateAudioRoutingAndVoices(
                     subControls.tonality = oscModule->sub_tonalizer();
                     audioEngine_.setVoiceSubOscillators(assignedVoice,
                                                         subControls);
+                    audioEngine_.setVoiceBiteSweep(assignedVoice,
+                                                   oscModule->bite(),
+                                                   oscModule->sweep());
                 }
 
                 // Mark generator and, when present, its downstream

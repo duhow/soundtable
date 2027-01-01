@@ -7,6 +7,7 @@
 #include "AudioEngine.h"
 #include "MainComponentHelpers.h"
 #include "MainComponent_ModulePanelEnvelope.h"
+#include "MainComponent_ModulePanelOscSettings.h"
 #include "MainComponent_ModulePanelSubOscillators.h"
 #include "MainComponent_PanelWidgets.h"
 #include "core/AudioModules.h"
@@ -3822,6 +3823,13 @@ void MainComponent::paintNodeModulePanel(
                 g, contentBounds, *oscModule,
                 panelState.selectedSubOscillator, atlasLoaded_, getIcon);
         }
+    } else if (dynamic_cast<const soundtable::OscillatorModule*>(
+                   moduleForObject) != nullptr) {
+        // The cog tab is the Oscillator's Bite/Sweep view.
+        paintModuleOscSettingsView(
+            g, contentBounds,
+            *dynamic_cast<const soundtable::OscillatorModule*>(
+                moduleForObject));
     } else {
         const auto* tempoModule =
             dynamic_cast<const soundtable::TempoModule*>(moduleForObject);

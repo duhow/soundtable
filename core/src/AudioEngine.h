@@ -151,6 +151,12 @@ public:
     void setVoiceSubOscillators(int index,
                                 const SubOscillatorControls& controls);
 
+    // Publishes the Bite/Sweep settings for a generator voice. Bite
+    // in [0, 1] mixes a flanger-like modulated comb into the voice;
+    // sweep in [0, 1] glides the voice pitch between notes. Values
+    // are clamped and snapshotted per block like the others.
+    void setVoiceBiteSweep(int index, float bite, float sweep);
+
     // Publishes the global tonality used by sub-oscillators whose
     // `tonality` flag is enabled: `scale` holds semitone offsets
     // relative to `key` (e.g. a major scale 0,2,4,5,7,9,11). A
@@ -560,6 +566,10 @@ private:
         std::array<std::atomic<int>, SubOscillatorControls::kMaxSubOscillators>
             subTranspose{};
         std::atomic<bool> subTonality{false};
+        // Bite/Sweep settings published by the UI thread from the
+        // Oscillator cog tab. Both default to 0 (neutral).
+        std::atomic<float> bite{0.0F};
+        std::atomic<float> sweep{0.0F};
     };
 
     Voice voices_[kMaxVoices];
@@ -572,6 +582,17 @@ private:
     // thread only.
     double subPhases_[kMaxVoices][SubOscillatorControls::kMaxSubOscillators]{};
     std::uint32_t subNoiseStates_[kMaxVoices][SubOscillatorControls::kMaxSubOscillators]{};
+
+    // Per-voice glide frequency used by the sweep (portamento)
+    // control, audio thread only. 0 means "not initialised yet".
+    double glideFreq_[kMaxVoices]{};
+
+    // Per-voice flanger state for the bite control, audio thread
+    // only: short delay ring buffer, write cursor and LFO phase.
+    static constexpr int kFlangerBufferSamples = 1024;
+    float flangerBuffers_[kMaxVoices][kFlangerBufferSamples]{};
+    int flangerWrite_[kMaxVoices]{};
+    double flangerLfoPhase_[kMaxVoices]{};
 
     // Simple per-voice amplitude envelope used to apply ADSR-style
     // shaping to generator output. The envelope is driven entirely

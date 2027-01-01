@@ -49,6 +49,8 @@ OscillatorModule::OscillatorModule(const std::string& id,
   AddOutputPort("out", PortSignalKind::kAudio);
   SetParameter("freq", default_freq);
   SetParameter("gain", default_gain);
+  SetParameter("bite", 0.0F);
+  SetParameter("sweep", 0.0F);
 }
 
 namespace {
@@ -73,6 +75,9 @@ float OscillatorModule::default_parameter_value(
   if (name == "freq" || name == "gain") {
     return 0.5F;
   }
+  if (name == "bite" || name == "sweep") {
+    return 0.0F;
+  }
   // Sub-oscillator parameters default to silence/neutral: waveform 0
   // (sine), amplitude 0, detune 0 cents and transpose 0 semitones.
   if (is_sub_parameter(name)) {
@@ -81,6 +86,30 @@ float OscillatorModule::default_parameter_value(
   // Delegate remaining parameters (including ADSR envelope when present)
   // to the shared envelope-aware base implementation.
   return AudioModuleWithEnvelope::default_parameter_value(name);
+}
+
+float OscillatorModule::bite() const
+{
+  return std::clamp(GetParameterOrDefault("bite", 0.0F), 0.0F, 1.0F);
+}
+
+void OscillatorModule::set_bite(const float value01)
+{
+  SetParameter("bite", std::clamp(
+                           std::isfinite(value01) ? value01 : 0.0F,
+                           0.0F, 1.0F));
+}
+
+float OscillatorModule::sweep() const
+{
+  return std::clamp(GetParameterOrDefault("sweep", 0.0F), 0.0F, 1.0F);
+}
+
+void OscillatorModule::set_sweep(const float value01)
+{
+  SetParameter("sweep", std::clamp(
+                            std::isfinite(value01) ? value01 : 0.0F,
+                            0.0F, 1.0F));
 }
 
 bool OscillatorModule::is_sub_parameter(const std::string& name)
