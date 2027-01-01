@@ -53,6 +53,35 @@ inline float moduleEnvelopeNormalisedFromVisual(float visual01) noexcept
     return visual01 * visual01;
 }
 
+// Canonical ADSR-style control points applied by the right-hand
+// preset button. Fresh modules (e.g. an Oscillator placed on a new
+// table) start with empty envelope points, so the sustain bar seeds
+// this same shape on first edit instead of dropping the gesture.
+inline void applyCanonicalEnvelopePoints(soundtable::Envelope& env)
+{
+    env.points_x = {0.0F, 0.266667F, 0.533333F, 0.733333F, 1.0F};
+    env.points_y = {0.0F, 1.0F, 0.75F, 0.75F, 0.0F};
+}
+
+// Applies a sustain level to the envelope plateau control points
+// (points_y[2] and, when present, points_y[3]), which is how the
+// Sustain bar stores its value. When the envelope does not carry a
+// full ADSR point set yet, seed the canonical shape first so the bar
+// is editable on freshly created modules, like the other ADSR bars
+// which write their time parameters directly.
+inline void applyEnvelopeSustainLevel(soundtable::Envelope& env,
+                                      const float sustain01)
+{
+    if (env.points_x.size() <= 2U || env.points_y.size() <= 2U) {
+        applyCanonicalEnvelopePoints(env);
+    }
+
+    env.points_y[2] = sustain01;
+    if (env.points_y.size() > 3U) {
+        env.points_y[3] = sustain01;
+    }
+}
+
 // Compute the layout for the envelope view inside a panel rectangle.
 ModuleEnvelopeGeometry computeModuleEnvelopeGeometry(
     const juce::Rectangle<float>& panelBounds);

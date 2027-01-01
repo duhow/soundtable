@@ -111,3 +111,16 @@ target_compile_definitions(soundtable-suboscillator-tests
         JUCE_USE_CURL=0
 )
 add_test(NAME soundtable-suboscillator-tests COMMAND soundtable-suboscillator-tests)
+
+# Regression probe for the Envelope panel sustain-bar helpers: the
+# sustain level must be editable on fresh modules with empty envelope
+# points.
+add_executable(soundtable-envelope-tests
+    envelope_tests.cpp
+)
+target_link_libraries(soundtable-envelope-tests
+    PRIVATE
+        soundtable-core-lib juce::juce_graphics
+)
+target_compile_definitions(soundtable-envelope-tests PRIVATE JUCE_USE_CURL=0)
+add_test(NAME soundtable-envelope-tests COMMAND soundtable-envelope-tests)

@@ -13,81 +13,6 @@
 using soundtable::ui::isConnectionGeometricallyActive;
 using soundtable::ui::makeConnectionKey;
 
-namespace {
-
-// Shared analysis of Reactable-style envelopes to derive a sustain
-// level and whether a clear sustain plateau exists. This is used
-// when initialising per-voice envelopes.
-struct EnvelopeAnalysis {
-    float sustainLevel{1.0F};
-    bool hasSustainPlateau{false};
-};
-
-[[nodiscard]] EnvelopeAnalysis analyseEnvelope(const soundtable::Envelope& e)
-{
-    EnvelopeAnalysis result{};
-
-    const auto& xs = e.points_x;
-    const auto& ys = e.points_y;
-    const std::size_t n = ys.size();
-    if (n == 0 || xs.size() != n) {
-        result.sustainLevel = 1.0F;
-        result.hasSustainPlateau = false;
-        return result;
-    }
-
-    // Search for the widest internal “flat” segment with y>0 and a
-    // minimum width in X. That segment is interpreted as sustain.
-    constexpr float kMinPlateauWidth = 0.15F;
-
-    float bestLevel = 1.0F;
-    float bestWidth = 0.0F;
-
-    for (std::size_t i = 1; i + 1 < n;) {
-        const float y = ys[i];
-        if (y <= 0.0F) {
-            ++i;
-            continue;
-        }
-
-        std::size_t j = i + 1;
-        while (j + 1 < n && std::abs(ys[j] - y) < 1.0e-3F) {
-            ++j;
-        }
-
-        const float width = static_cast<float>(xs[j - 1] - xs[i]);
-        if (width > bestWidth) {
-            bestWidth = width;
-            bestLevel = y;
-        }
-
-        i = j;
-    }
-
-    if (bestWidth >= kMinPlateauWidth && bestLevel > 0.0F) {
-        result.sustainLevel = bestLevel;
-        result.hasSustainPlateau = true;
-        return result;
-    }
-
-    // Without a clear plateau, fall back to the maximum y>0 before
-    // the last point and mark the envelope as one-shot.
-    float maxY = 0.0F;
-    for (std::size_t i = 0; i + 1 < n; ++i) {
-        maxY = std::max(maxY, ys[i]);
-    }
-    if (maxY > 0.0F) {
-        result.sustainLevel = maxY;
-    } else {
-        result.sustainLevel = 1.0F;
-    }
-
-    result.hasSustainPlateau = false;
-    return result;
-}
-
-}  // namespace
-
 void MainComponent::updateAudioRoutingAndVoices(
     const std::unordered_map<std::int64_t, soundtable::ObjectInstance>& objects,
     const std::unordered_map<std::string, std::unique_ptr<soundtable::AudioModule>>& modules,
@@ -1289,8 +1214,8 @@ void MainComponent::updateAudioRoutingAndVoices(
                 if (oscModule != nullptr) {
                     const auto& env = oscModule->envelope();
 
-                    const EnvelopeAnalysis analysis =
-                        analyseEnvelope(env);
+                    const soundtable::EnvelopeSustainAnalysis analysis =
+                        soundtable::analyseEnvelopeSustain(env);
 
                     // For backwards compatibility with existing
                     // patches, preserve the previous behaviour of

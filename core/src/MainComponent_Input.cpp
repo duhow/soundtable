@@ -227,52 +227,14 @@ void MainComponent::updateOscillatorSustainFromEnvelope(
     }
 
     const auto& env = oscModule->envelope();
-    const auto& xs = env.points_x;
-    const auto& ys = env.points_y;
-    const std::size_t n = ys.size();
 
-    float sustainLevel = 1.0F;
-    bool hasSustainPlateau = false;
-
-    if (n > 0 && xs.size() == n) {
-        constexpr float kMinPlateauWidth = 0.15F;
-
-        float bestLevel = 1.0F;
-        float bestWidth = 0.0F;
-
-        for (std::size_t i = 1; i + 1 < n;) {
-            const float y = ys[i];
-            if (y <= 0.0F) {
-                ++i;
-                continue;
-            }
-
-            std::size_t j = i + 1;
-            while (j + 1 < n && std::abs(ys[j] - y) < 1.0e-3F) {
-                ++j;
-            }
-
-            const float width =
-                static_cast<float>(xs[j - 1] - xs[i]);
-            if (width > bestWidth) {
-                bestWidth = width;
-                bestLevel = y;
-            }
-
-            i = j;
-        }
-
-        if (bestWidth >= kMinPlateauWidth && bestLevel > 0.0F) {
-            sustainLevel = bestLevel;
-            hasSustainPlateau = true;
-        } else {
-            float maxY = 0.0F;
-            for (std::size_t i = 0; i + 1 < n; ++i) {
-                maxY = std::max(maxY, ys[i]);
-            }
-            sustainLevel = (maxY > 0.0F) ? maxY : 1.0F;
-        }
-    }
+    // The shared analysis is also used by the per-tick audio routing,
+    // so the UI sync and the routing can never disagree about the
+    // sustain level (e.g. a Sustain bar dragged down to 0).
+    const soundtable::EnvelopeSustainAnalysis analysis =
+        soundtable::analyseEnvelopeSustain(env);
+    const float sustainLevel = analysis.sustainLevel;
+    const bool hasSustainPlateau = analysis.hasSustainPlateau;
 
     const float effectiveReleaseMs =
         (env.release > 0.0F) ? env.release : env.decay;

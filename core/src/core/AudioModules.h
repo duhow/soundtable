@@ -2,6 +2,8 @@
 
 #include <array>
 #include <algorithm>
+#include <cmath>
+#include <cstddef>
 #include <memory>
 #include <string>
 #include <vector>
@@ -24,6 +26,68 @@ struct Envelope {
         std::vector<float> points_x;
         std::vector<float> points_y;
 };
+
+// Sustain level and plateau classification derived from a
+// Reactable-style envelope. The widest internal flat segment is
+// interpreted as the sustain level; zero-level segments count as well,
+// so a sustain dragged down to 0 reads as silence instead of being
+// lifted back up to the envelope peak. Without any flat segment the
+// envelope is treated as one-shot: the largest y before the last point
+// is the reference level and `duration` governs the decay.
+struct EnvelopeSustainAnalysis {
+        float sustainLevel{1.0F};
+        bool hasSustainPlateau{false};
+};
+
+[[nodiscard]] inline EnvelopeSustainAnalysis analyseEnvelopeSustain(
+        const Envelope& e)
+{
+        EnvelopeSustainAnalysis result{};
+
+        const auto& xs = e.points_x;
+        const auto& ys = e.points_y;
+        const std::size_t n = ys.size();
+        if (n == 0 || xs.size() != n) {
+                return result;
+        }
+
+        constexpr float kMinPlateauWidth = 0.15F;
+
+        float bestLevel = 1.0F;
+        float bestWidth = 0.0F;
+
+        for (std::size_t i = 1; i + 1 < n;) {
+                const float y = ys[i];
+
+                std::size_t j = i + 1;
+                while (j + 1 < n && std::abs(ys[j] - y) < 1.0e-3F) {
+                        ++j;
+                }
+
+                const float width = static_cast<float>(xs[j - 1] - xs[i]);
+                if (width > bestWidth) {
+                        bestWidth = width;
+                        bestLevel = y;
+                }
+
+                i = j;
+        }
+
+        if (bestWidth >= kMinPlateauWidth && bestLevel >= 0.0F) {
+                result.sustainLevel = bestLevel;
+                result.hasSustainPlateau = true;
+                return result;
+        }
+
+        // No clear plateau: use the maximum y>0 before the last point
+        // as the reference level and mark the envelope as one-shot.
+        float maxY = 0.0F;
+        for (std::size_t i = 0; i + 1 < n; ++i) {
+                maxY = std::max(maxY, ys[i]);
+        }
+        result.sustainLevel = (maxY > 0.0F) ? maxY : 1.0F;
+        return result;
+}
 
 // Base AudioModule variant that exposes a shared Envelope instance and
 // convenience accessors. Modules that carry an ADSR-like envelope should

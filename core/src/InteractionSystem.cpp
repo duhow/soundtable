@@ -250,9 +250,7 @@ void InteractionSystem::handlePointerDown(const PointerEvent& event)
                         envModule->set_envelope_decay(125.0F);
                         envModule->set_envelope_duration(468.75F);
                         envModule->set_envelope_release(125.0F);
-                        env.points_x = {0.0F, 0.266667F, 0.533333F,
-                                        0.733333F, 1.0F};
-                        env.points_y = {0.0F, 1.0F, 0.75F, 0.75F, 0.0F};
+                        applyCanonicalEnvelopePoints(env);
                     }
 
                     // If this module is an Oscillator currently
@@ -274,16 +272,13 @@ void InteractionSystem::handlePointerDown(const PointerEvent& event)
                     if (bar == 2) {
                         // Sustain bar: use linear visual mapping based on
                         // the third control point in points_y (index 2).
+                        // The envelope is seeded with the canonical ADSR
+                        // shape when it has no plateau points yet, so a
+                        // fresh module's Sustain bar behaves like the
+                        // other bars instead of ignoring the gesture.
                         auto& env = envModule->mutable_envelope();
-                        const float sustain01 = juce::jlimit(
-                            0.0F, 1.0F, visual01);
-
-                        if (env.points_y.size() > 2) {
-                            env.points_y[2] = sustain01;
-                            if (env.points_y.size() > 3) {
-                                env.points_y[3] = sustain01;
-                            }
-                        }
+                        applyEnvelopeSustainLevel(
+                            env, juce::jlimit(0.0F, 1.0F, visual01));
 
                         // Keep the currently active Oscillator voice in
                         // sync so sustain changes are audible immediately.
@@ -1717,17 +1712,13 @@ void InteractionSystem::handlePointerDrag(const PointerEvent& event)
 
                         if (dragState.index == 2) {
                             // Sustain bar: edit sustain level linearly via
-                            // the third control point in points_y.
+                            // the third control point in points_y. Same
+                            // seeding as the pointer-down path so drags
+                            // started on a fresh module also work.
                             auto& env = envModule->mutable_envelope();
-                            const float sustain01 = juce::jlimit(
-                                0.0F, 1.0F, value01Visual);
-
-                            if (env.points_y.size() > 2) {
-                                env.points_y[2] = sustain01;
-                                if (env.points_y.size() > 3) {
-                                    env.points_y[3] = sustain01;
-                                }
-                            }
+                            applyEnvelopeSustainLevel(
+                                env, juce::jlimit(0.0F, 1.0F,
+                                                  value01Visual));
 
                             owner_.updateOscillatorSustainFromEnvelope(
                                 dragState.moduleId);
