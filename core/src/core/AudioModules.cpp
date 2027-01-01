@@ -51,15 +51,163 @@ OscillatorModule::OscillatorModule(const std::string& id,
   SetParameter("gain", default_gain);
 }
 
+namespace {
+
+// Canonical parameter names for the sub-oscillator state. Keeping the
+// names in one place avoids drift between accessors, defaults and the
+// generic parameter round-trip used by table saving and .rtp loading.
+constexpr std::size_t kSubParameterSuffixCount = 4;
+const char* const kSubParameterSuffixes[kSubParameterSuffixCount] = {
+    "wave", "amp", "detune", "transpose"};
+
+std::string SubParameterName(const int index, const char* suffix)
+{
+  return "sub" + std::to_string(index) + "_" + suffix;
+}
+
+}  // namespace
+
 float OscillatorModule::default_parameter_value(
     const std::string& name) const
 {
   if (name == "freq" || name == "gain") {
     return 0.5F;
   }
+  // Sub-oscillator parameters default to silence/neutral: waveform 0
+  // (sine), amplitude 0, detune 0 cents and transpose 0 semitones.
+  if (is_sub_parameter(name)) {
+    return 0.0F;
+  }
   // Delegate remaining parameters (including ADSR envelope when present)
   // to the shared envelope-aware base implementation.
   return AudioModuleWithEnvelope::default_parameter_value(name);
+}
+
+bool OscillatorModule::is_sub_parameter(const std::string& name)
+{
+  if (name == "sub_tonalizer") {
+    return true;
+  }
+  // Expected form: "sub<index>_<suffix>" where suffix is one of the
+  // four sub-oscillator control names.
+  if (name.size() < 8U || name.compare(0, 3U, "sub") != 0) {
+    return false;
+  }
+  const auto underscore = name.find('_', 3U);
+  if (underscore == std::string::npos || underscore + 1U >= name.size()) {
+    return false;
+  }
+  for (std::size_t i = 3U; i < underscore; ++i) {
+    if (name[i] < '0' || name[i] > '9') {
+      return false;
+    }
+  }
+  const std::string suffix = name.substr(underscore + 1U);
+  for (std::size_t i = 0; i < kSubParameterSuffixCount; ++i) {
+    if (suffix == kSubParameterSuffixes[i]) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const AudioModule::SettingsTabs&
+OscillatorModule::supported_settings_tabs() const
+{
+  static const SettingsTabs kTabs = {
+      SettingsTabDescriptor{SettingsTabKind::kEnvelope, "tab_envelope"},
+      SettingsTabDescriptor{SettingsTabKind::kSuboscillators,
+                            "tab_suboscillator"},
+      SettingsTabDescriptor{SettingsTabKind::kSettings, "tab_settings"},
+  };
+  return kTabs;
+}
+
+int OscillatorModule::sub_waveform(const int index) const
+{
+  if (index < 0 || index >= kMaxSubOscillators) {
+    return 0;
+  }
+  return static_cast<int>(GetParameterOrDefault(
+      SubParameterName(index, "wave"), 0.0F));
+}
+
+void OscillatorModule::set_sub_waveform(const int index,
+                                        const int waveform)
+{
+  if (index < 0 || index >= kMaxSubOscillators) {
+    return;
+  }
+  SetParameter(SubParameterName(index, "wave"),
+               static_cast<float>(std::clamp(waveform, 0, 3)));
+}
+
+float OscillatorModule::sub_amplitude(const int index) const
+{
+  if (index < 0 || index >= kMaxSubOscillators) {
+    return 0.0F;
+  }
+  return GetParameterOrDefault(SubParameterName(index, "amp"), 0.0F);
+}
+
+void OscillatorModule::set_sub_amplitude(const int index,
+                                         const float amplitude01)
+{
+  if (index < 0 || index >= kMaxSubOscillators) {
+    return;
+  }
+  const float clamped = std::isfinite(amplitude01)
+                            ? std::clamp(amplitude01, 0.0F, 1.0F)
+                            : 0.0F;
+  SetParameter(SubParameterName(index, "amp"), clamped);
+}
+
+float OscillatorModule::sub_detune(const int index) const
+{
+  if (index < 0 || index >= kMaxSubOscillators) {
+    return 0.0F;
+  }
+  return GetParameterOrDefault(SubParameterName(index, "detune"), 0.0F);
+}
+
+void OscillatorModule::set_sub_detune(const int index, const float cents)
+{
+  if (index < 0 || index >= kMaxSubOscillators) {
+    return;
+  }
+  const float clamped = std::isfinite(cents)
+                            ? std::clamp(cents, -20.0F, 20.0F)
+                            : 0.0F;
+  SetParameter(SubParameterName(index, "detune"), clamped);
+}
+
+int OscillatorModule::sub_transpose(const int index) const
+{
+  if (index < 0 || index >= kMaxSubOscillators) {
+    return 0;
+  }
+  return static_cast<int>(GetParameterOrDefault(
+      SubParameterName(index, "transpose"), 0.0F));
+}
+
+void OscillatorModule::set_sub_transpose(const int index,
+                                         const int semitones)
+{
+  if (index < 0 || index >= kMaxSubOscillators) {
+    return;
+  }
+  SetParameter(SubParameterName(index, "transpose"),
+               static_cast<float>(std::clamp(semitones, -24, 24)));
+}
+
+bool OscillatorModule::sub_tonalizer() const
+{
+  return GetParameterOrDefault("sub_tonalizer", 0.0F) > 0.5F;
+}
+
+void OscillatorModule::set_sub_tonalizer(const bool enabled)
+{
+  SetParameter("sub_tonalizer", enabled ? 1.0F : 0.0F);
 }
 
 const AudioModuleModes& OscillatorModule::supported_modes() const

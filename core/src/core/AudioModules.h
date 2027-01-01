@@ -182,6 +182,22 @@ class OscillatorModule : public AudioModuleWithEnvelope {
                   kNoise,
          };
 
+         // Waveform shapes available to the sub-oscillators. The
+         // sub-oscillator set deliberately differs from the main
+         // waveform modes: triangle replaces saw and the noise shape
+         // is exposed as "random".
+         enum class SubWaveform {
+                  kSine = 0,
+                  kTriangle,
+                  kSquare,
+                  kRandom,
+         };
+
+         // Number of sub-oscillators layered on top of the main
+         // waveform. The Suboscillators panel divides its selector
+         // row into this many cells.
+         static constexpr int kMaxSubOscillators = 2;
+
          explicit OscillatorModule(const std::string& id,
                                 float default_freq = 0.5F,
                                 float default_gain = 0.5F);
@@ -195,6 +211,51 @@ class OscillatorModule : public AudioModuleWithEnvelope {
 
          // UI-level waveform modes (sine / saw / square / noise).
          [[nodiscard]] const AudioModuleModes& supported_modes() const override;
+
+         // Oscillator tangibles expose the Suboscillators tab between
+         // Envelope and Settings; the Envelope tab stays first so a
+         // double-click keeps landing on the ADSR view.
+         [[nodiscard]] const SettingsTabs& supported_settings_tabs() const override;
+
+         // ------------------------------------------------------------------
+         // Sub-oscillator controls
+         //
+         // The state lives in the generic parameter store (names
+         // "sub<index>_wave", "sub<index>_amp", "sub<index>_detune",
+         // "sub<index>_transpose" plus "sub_tonalizer") so table
+         // saving and .rtp loading round-trip it without extra
+         // serialisation code. Indices are clamped to
+         // [0, kMaxSubOscillators).
+         // ------------------------------------------------------------------
+
+         // Waveform shape index in [0, 3]; see SubWaveform.
+         [[nodiscard]] int sub_waveform(int index) const;
+         void set_sub_waveform(int index, int waveform);
+
+         // Amplitude in [0, 1]. A sub-oscillator is audible only when
+         // its amplitude is greater than zero.
+         [[nodiscard]] float sub_amplitude(int index) const;
+         void set_sub_amplitude(int index, float amplitude01);
+
+         // Detune in cents, [-20, 20], used to fine-tune the
+         // sub-oscillator frequency around its transposed pitch.
+         [[nodiscard]] float sub_detune(int index) const;
+         void set_sub_detune(int index, float cents);
+
+         // Transpose offset in semitones, [-24, 24] (integer), relative
+         // to the main oscillator pitch.
+         [[nodiscard]] int sub_transpose(int index) const;
+         void set_sub_transpose(int index, int semitones);
+
+         // When enabled, the sub-oscillator pitches follow the global
+         // tonality defined by the Tonalizer controller instead of the
+         // raw transposed frequency.
+         [[nodiscard]] bool sub_tonalizer() const;
+         void set_sub_tonalizer(bool enabled);
+
+         // True when `name` addresses one of the sub-oscillator
+         // parameters above (including "sub_tonalizer").
+         [[nodiscard]] static bool is_sub_parameter(const std::string& name);
 
          // When enabled, rotation-driven pitch changes for this
          // Oscillator are quantised to exact MIDI notes using the

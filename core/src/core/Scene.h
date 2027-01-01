@@ -217,6 +217,9 @@ class AudioModule {
     // Generic 2D XY control pad used by modules such as Filter or LFO
     // to expose two correlated parameters in a single view.
     kXYControl,
+    // Sub-oscillator panel used by Oscillator tangibles to layer up
+    // to two additional oscillators on top of the main waveform.
+    kSuboscillators,
   };
 
   struct SettingsTabDescriptor {

@@ -94,3 +94,19 @@ target_compile_definitions(soundtable-procedural-icon-tests
         JUCE_USE_CURL=0
 )
 add_test(NAME soundtable-procedural-icon-tests COMMAND soundtable-procedural-icon-tests)
+
+# Sub-oscillator layering for Oscillator tangibles: model clamping
+# and table save/load round-trip.
+add_executable(soundtable-suboscillator-tests
+    suboscillator_tests.cpp
+    ../core/src/TableProject.cpp
+)
+target_link_libraries(soundtable-suboscillator-tests
+    PRIVATE
+        soundtable-core-lib juce::juce_graphics
+)
+target_compile_definitions(soundtable-suboscillator-tests
+    PRIVATE
+        JUCE_USE_CURL=0
+)
+add_test(NAME soundtable-suboscillator-tests COMMAND soundtable-suboscillator-tests)
