@@ -122,6 +122,40 @@ void MainComponent::updateAudioRoutingAndVoices(
         return object != objects.end() && isInsideMusicArea(object->second)
             ? &object->second : nullptr;
     };
+
+    // Publish the global tonality used by oscillator sub-oscillators
+    // whose tonalizer toggle is enabled. The Tonalizer is a global
+    // controller, so the first declared tone supplies the key and
+    // scale; an absent or tone-less Tonalizer disables the snap.
+    {
+        int tonalizerKey = 0;
+        std::array<float, 12> tonalizerScale{};
+        int tonalizerScaleCount = 0;
+        for (const auto& [id, modulePtr] : modules) {
+            juce::ignoreUnused(id);
+            const auto* tonalizer =
+                dynamic_cast<const soundtable::TonalizerModule*>(
+                    modulePtr.get());
+            if (tonalizer == nullptr) {
+                continue;
+            }
+            const auto& tones = tonalizer->tones();
+            if (!tones.empty()) {
+                tonalizerKey = tones.front().key;
+                const auto& scale = tones.front().scale;
+                tonalizerScaleCount = static_cast<int>(
+                    std::min(scale.size(),
+                             std::size_t{tonalizerScale.size()}));
+                for (int i = 0; i < tonalizerScaleCount; ++i) {
+                    tonalizerScale[static_cast<std::size_t>(i)] =
+                        scale[static_cast<std::size_t>(i)];
+                }
+            }
+            break;
+        }
+        audioEngine_.setTonalizerScale(tonalizerKey, tonalizerScale,
+                                       tonalizerScaleCount);
+    }
     using Stage = AudioEngine::SerialStage;
     AudioEngine::SerialStages serialStages;
     bool hasActiveSerialModule = false;
@@ -1280,6 +1314,31 @@ void MainComponent::updateAudioRoutingAndVoices(
                         assignedVoice, env.attack, env.decay,
                         durationMsToUse, effectiveReleaseMs,
                         analysis.sustainLevel);
+
+                    // Publish the sub-oscillator state alongside the
+                    // envelope so the audio thread layers the extra
+                    // oscillators on this voice.
+                    static_assert(
+                        soundtable::OscillatorModule::kMaxSubOscillators ==
+                        AudioEngine::SubOscillatorControls::
+                            kMaxSubOscillators);
+                    AudioEngine::SubOscillatorControls subControls;
+                    for (int sub = 0;
+                         sub < AudioEngine::SubOscillatorControls::
+                                   kMaxSubOscillators;
+                         ++sub) {
+                        subControls.waveform[static_cast<std::size_t>(sub)] =
+                            oscModule->sub_waveform(sub);
+                        subControls.amplitude[static_cast<std::size_t>(sub)] =
+                            oscModule->sub_amplitude(sub);
+                        subControls.detune[static_cast<std::size_t>(sub)] =
+                            oscModule->sub_detune(sub);
+                        subControls.transpose[static_cast<std::size_t>(sub)] =
+                            oscModule->sub_transpose(sub);
+                    }
+                    subControls.tonality = oscModule->sub_tonalizer();
+                    audioEngine_.setVoiceSubOscillators(assignedVoice,
+                                                        subControls);
                 }
 
                 // Mark generator and, when present, its downstream

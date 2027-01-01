@@ -1,4 +1,5 @@
 #include "TableProject.h"
+#include "MainComponent_ModulePanelSubOscillators.h"
 #include "core/AudioModules.h"
 #include "core/ReactableRtpLoader.h"
 
@@ -81,6 +82,30 @@ void checkModel()
     assert(tabs[2].kind == AudioModule::SettingsTabKind::kSettings);
 }
 
+// Slider mapping: amplitude and detune snap to one decimal, transpose
+// stays integral.
+void checkSliderMapping()
+{
+    OscillatorModule osc("osc1");
+
+    applyModuleSubOscillatorSliderValue(osc, 0, 0, 0.75F);
+    assert(osc.sub_amplitude(0) == 0.8F);
+
+    applyModuleSubOscillatorSliderValue(osc, 1, 1, 0.9F);
+    assert(std::fabs(osc.sub_detune(1) - 16.0F) < 1.0e-3F);
+
+    applyModuleSubOscillatorSliderValue(osc, 1, 2, 0.75F);
+    assert(osc.sub_transpose(1) == 12);
+
+    // Extremes stay inside the supported ranges.
+    applyModuleSubOscillatorSliderValue(osc, 0, 0, 2.0F);
+    assert(osc.sub_amplitude(0) == 1.0F);
+    applyModuleSubOscillatorSliderValue(osc, 0, 1, -1.0F);
+    assert(osc.sub_detune(0) == -20.0F);
+    applyModuleSubOscillatorSliderValue(osc, 0, 2, -1.0F);
+    assert(osc.sub_transpose(0) == -24);
+}
+
 // The sub-oscillator state survives a table save/load round-trip
 // through the generic parameter attributes. A new table places its
 // Oscillator tangibles at the standard fiducial ids 46 and 47.
@@ -127,6 +152,7 @@ void checkRoundTrip(const juce::File& dir)
 int main()
 {
     checkModel();
+    checkSliderMapping();
 
     const juce::TemporaryFile temporary;
     const auto& dir = temporary.getFile();

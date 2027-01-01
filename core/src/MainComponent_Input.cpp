@@ -89,6 +89,10 @@ void MainComponent::mouseDoubleClick(const juce::MouseEvent& event)
                 case Kind::kXYControl:
                     panel.activeTab = ModulePanelState::Tab::kXYControl;
                     break;
+                case Kind::kSuboscillators:
+                    panel.activeTab =
+                        ModulePanelState::Tab::kSuboscillators;
+                    break;
                 case Kind::kSettings:
                 default:
                     panel.activeTab = ModulePanelState::Tab::kSettings;

@@ -3,6 +3,7 @@
 #include "AudioEngine.h"
 #include "MainComponent.h"
 #include "MainComponent_ModulePanelEnvelope.h"
+#include "MainComponent_ModulePanelSubOscillators.h"
 #include "MainComponentHelpers.h"
 #include "core/AudioModules.h"
 
@@ -180,6 +181,10 @@ void InteractionSystem::handlePointerDown(const PointerEvent& event)
                     case Kind::kXYControl:
                         panelState.activeTab =
                             MainComponent::ModulePanelState::Tab::kXYControl;
+                        break;
+                    case Kind::kSuboscillators:
+                        panelState.activeTab =
+                            MainComponent::ModulePanelState::Tab::kSuboscillators;
                         break;
                     case Kind::kSettings:
                     default:
@@ -434,6 +439,74 @@ void InteractionSystem::handlePointerDown(const PointerEvent& event)
                     panelState.moduleId,
                     -1};
                 return;
+            }
+
+            // Suboscillators tab: the selector cells choose which
+            // sub-oscillator the sliders below edit, the tonalizer
+            // button toggles global-tonality pitch control, the
+            // waveform buttons set the selected sub-oscillator's
+            // shape, and the three sliders start a continuous drag.
+            if (panelState.activeTab ==
+                    MainComponent::ModulePanelState::Tab::kSuboscillators &&
+                moduleForPanel != nullptr) {
+                auto* oscModule =
+                    dynamic_cast<soundtable::OscillatorModule*>(
+                        const_cast<soundtable::AudioModule*>(
+                            moduleForPanel));
+                if (oscModule == nullptr) {
+                    continue;
+                }
+
+                const auto hit = hitTestModuleSubOscillators(
+                    panelBounds, localPos);
+
+                switch (hit.kind) {
+                case ModuleSubOscillatorHitKind::kSelectorCell:
+                    panelState.selectedSubOscillator = juce::jlimit(
+                        0, soundtable::OscillatorModule::kMaxSubOscillators - 1,
+                        hit.index);
+                    owner_.requestSceneRepaint();
+                    return;
+
+                case ModuleSubOscillatorHitKind::kTonalizer:
+                    oscModule->set_sub_tonalizer(
+                        !oscModule->sub_tonalizer());
+                    owner_.requestSceneRepaint();
+                    return;
+
+                case ModuleSubOscillatorHitKind::kWaveform:
+                    oscModule->set_sub_waveform(
+                        panelState.selectedSubOscillator, hit.index);
+                    owner_.requestSceneRepaint();
+                    return;
+
+                case ModuleSubOscillatorHitKind::kAmplitudeSlider:
+                case ModuleSubOscillatorHitKind::kDetuneSlider:
+                case ModuleSubOscillatorHitKind::kTransposeSlider: {
+                    const int sliderIndex =
+                        hit.kind ==
+                                ModuleSubOscillatorHitKind::kAmplitudeSlider
+                            ? 0
+                            : (hit.kind ==
+                                        ModuleSubOscillatorHitKind::kDetuneSlider
+                                    ? 1
+                                    : 2);
+                    applyModuleSubOscillatorSliderValue(
+                        *oscModule, panelState.selectedSubOscillator,
+                        sliderIndex, hit.value01);
+                    owner_.activePanelDrag_ =
+                        MainComponent::ActivePanelDrag{
+                            MainComponent::PanelDragKind::kSubOscillatorSlider,
+                            panelState.moduleId,
+                            sliderIndex};
+                    owner_.requestSceneRepaint();
+                    return;
+                }
+
+                case ModuleSubOscillatorHitKind::kNone:
+                default:
+                    continue;
+                }
             }
         }
     }
@@ -1759,6 +1832,83 @@ void InteractionSystem::handlePointerDrag(const PointerEvent& event)
         }
     }
 
+    // Continuous Suboscillators slider adjustment while dragging. The
+    // gesture owns the pointer until release, like the envelope bars
+    // and the XY pad.
+    if (owner_.activePanelDrag_.has_value() &&
+        owner_.activePanelDrag_->kind ==
+            MainComponent::PanelDragKind::kSubOscillatorSlider) {
+        const MainComponent::ActivePanelDrag dragState =
+            *owner_.activePanelDrag_;
+        if (!dragState.moduleId.empty() && dragState.index >= 0 &&
+            dragState.index <= 2) {
+            const auto& objects = owner_.scene_.objects();
+            const auto& modules = owner_.scene_.modules();
+
+            const auto modIt = modules.find(dragState.moduleId);
+            if (modIt != modules.end() && modIt->second != nullptr) {
+                auto* oscModule = dynamic_cast<soundtable::OscillatorModule*>(
+                    modIt->second.get());
+
+                const soundtable::ObjectInstance* panelObject = nullptr;
+                for (const auto& [id, obj] : objects) {
+                    juce::ignoreUnused(id);
+                    if (obj.logical_id() == dragState.moduleId &&
+                        !obj.docked() && owner_.isInsideMusicArea(obj)) {
+                        panelObject = &obj;
+                        break;
+                    }
+                }
+
+                if (oscModule != nullptr && panelObject != nullptr) {
+                    const auto centrePos = MainComponent::objectTableToScreen(
+                        *panelObject, bounds);
+                    const float cx = centrePos.x;
+                    const float cy = centrePos.y;
+
+                    const float rotationAngle =
+                        owner_.moduleControlRotation(*panelObject);
+
+                    juce::Point<float> localPos = position;
+                    if (rotationAngle != 0.0F) {
+                        localPos = localPos.transformedBy(
+                            juce::AffineTransform::rotation(
+                                -rotationAngle, cx, cy));
+                    }
+
+                    const auto panelBounds =
+                        owner_.getModulePanelBounds(*panelObject, bounds);
+                    const auto geom =
+                        computeModuleSubOscillatorGeometry(panelBounds);
+
+                    const juce::Rectangle<float>& slider =
+                        dragState.index == 0
+                            ? geom.amplitudeRow
+                            : (dragState.index == 1 ? geom.detuneRow
+                                                    : geom.transposeRow);
+
+                    const float value01 = juce::jlimit(
+                        0.0F, 1.0F,
+                        juce::jmap(localPos.x, slider.getX(),
+                                   slider.getRight(), 0.0F, 1.0F));
+
+                    const auto panelIt =
+                        owner_.modulePanels_.find(dragState.moduleId);
+                    const int selectedSub = panelIt != owner_.modulePanels_.end()
+                        ? panelIt->second.selectedSubOscillator
+                        : 0;
+
+                    applyModuleSubOscillatorSliderValue(*oscModule,
+                                                        selectedSub,
+                                                        dragState.index,
+                                                        value01);
+                    owner_.requestSceneRepaint();
+                    return;
+                }
+            }
+        }
+    }
+
     // Adjustment mode drag: when the gesture started on the bottom
     // mode button for a given module, interpret horizontal movement in
     // module-local space. Dragging towards the module's local left
@@ -1822,11 +1972,36 @@ void InteractionSystem::handlePointerDrag(const PointerEvent& event)
             panel.visible = true;
             panel.activeTab = MainComponent::ModulePanelState::Tab::kSettings;
 
+            // Default to the first settings tab declared by the
+            // module, matching the double-click behaviour, so every
+            // module (including Oscillator's Suboscillators tab)
+            // opens on its primary view.
             if (modIt != modulesLocal.end() &&
                 modIt->second != nullptr) {
                 auto* modulePtr = modIt->second.get();
-                if (dynamic_cast<soundtable::AudioModuleWithEnvelope*>(
-                        modulePtr) != nullptr) {
+                const auto& tabs = modulePtr->supported_settings_tabs();
+                if (!tabs.empty()) {
+                    using Kind = soundtable::AudioModule::SettingsTabKind;
+                    switch (tabs.front().kind) {
+                    case Kind::kEnvelope:
+                        panel.activeTab = MainComponent::ModulePanelState::Tab::kEnvelope;
+                        break;
+                    case Kind::kLoopFiles:
+                        panel.activeTab = MainComponent::ModulePanelState::Tab::kLoopFiles;
+                        break;
+                    case Kind::kXYControl:
+                        panel.activeTab = MainComponent::ModulePanelState::Tab::kXYControl;
+                        break;
+                    case Kind::kSuboscillators:
+                        panel.activeTab = MainComponent::ModulePanelState::Tab::kSuboscillators;
+                        break;
+                    case Kind::kSettings:
+                    default:
+                        panel.activeTab = MainComponent::ModulePanelState::Tab::kSettings;
+                        break;
+                    }
+                } else if (dynamic_cast<soundtable::AudioModuleWithEnvelope*>(
+                               modulePtr) != nullptr) {
                     panel.activeTab = MainComponent::ModulePanelState::Tab::kEnvelope;
                 }
             }

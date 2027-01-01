@@ -611,11 +611,17 @@ private:
             kLoopFiles = 2,
             // Generic 2D XY control pad (e.g. Filter, LFO).
             kXYControl = 3,
+            // Oscillator sub-oscillator layering view.
+            kSuboscillators = 4,
         };
 
         std::string moduleId;
         Tab activeTab{Tab::kSettings};
         bool visible{false};
+        // Sub-oscillator selected in the Suboscillators panel whose
+        // selector cell is highlighted (dark red) and whose waveform,
+        // amplitude, detune and transpose the sliders below edit.
+        int selectedSubOscillator{0};
     };
 
     // Per-module panel state; allows multiple detail panels to be
@@ -667,6 +673,10 @@ private:
         kLoopFilesScroll,
         // Continuous drag inside the per-module XY control pad.
         kXYControl,
+        // Continuous drag on one of the Suboscillators panel sliders.
+        // The index identifies the slider: 0 = amplitude, 1 = detune,
+        // 2 = transpose.
+        kSubOscillatorSlider,
     };
 
     struct ActivePanelDrag {

@@ -7,6 +7,7 @@
 #include "AudioEngine.h"
 #include "MainComponentHelpers.h"
 #include "MainComponent_ModulePanelEnvelope.h"
+#include "MainComponent_ModulePanelSubOscillators.h"
 #include "MainComponent_PanelWidgets.h"
 #include "core/AudioModules.h"
 
@@ -3692,6 +3693,8 @@ void MainComponent::paintNodeModulePanel(
                 return ModulePanelState::Tab::kLoopFiles;
             case Kind::kXYControl:
                 return ModulePanelState::Tab::kXYControl;
+            case Kind::kSuboscillators:
+                return ModulePanelState::Tab::kSuboscillators;
             case Kind::kSettings:
             default:
                 return ModulePanelState::Tab::kSettings;
@@ -3798,6 +3801,26 @@ void MainComponent::paintNodeModulePanel(
             }
 
             paintPanelWidget(g, *xy, xyBounds);
+        }
+    } else if (panelState.activeTab ==
+               ModulePanelState::Tab::kSuboscillators) {
+        const auto* oscModule =
+            dynamic_cast<const soundtable::OscillatorModule*>(
+                moduleForObject);
+
+        if (oscModule == nullptr) {
+            g.drawFittedText("Suboscillators not available",
+                              textBounds.toNearestInt(),
+                              juce::Justification::centred, 2);
+        } else {
+            auto getIcon = [this](const std::string& iconId,
+                                  int width, int height) {
+                return getCachedAtlasIcon(iconId, width, height);
+            };
+
+            paintModuleSubOscillatorView(
+                g, contentBounds, *oscModule,
+                panelState.selectedSubOscillator, atlasLoaded_, getIcon);
         }
     } else {
         const auto* tempoModule =

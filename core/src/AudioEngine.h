@@ -54,6 +54,32 @@ public:
         std::array<std::uint64_t, kMaxLoopTargets> loopHashes{};
     };
 
+    // Sub-oscillator controls for one generator voice, published by
+    // the UI thread from the OscillatorModule state and snapshotted
+    // once per audio block. Each sub-oscillator layers an additional
+    // waveform on top of the main oscillator at
+    //   frequency * 2^(transpose/12) * 2^(detune/1200),
+    // optionally snapped to the global tonality before detuning.
+    struct SubOscillatorControls {
+        static constexpr int kMaxSubOscillators = 2;
+
+        // Waveform shape: 0 = sine, 1 = triangle, 2 = square,
+        // 3 = random (noise).
+        std::array<int, kMaxSubOscillators> waveform{};
+        // Amplitude in [0, 1]; zero silences the sub-oscillator.
+        std::array<float, kMaxSubOscillators> amplitude{};
+        // Fine detune in cents, [-20, 20].
+        std::array<float, kMaxSubOscillators> detune{};
+        // Pitch offset in semitones, [-24, 24].
+        std::array<int, kMaxSubOscillators> transpose{};
+        // When true, the sub-oscillator pitch snaps to the nearest
+        // note of the global Tonalizer scale before detuning.
+        bool tonality{false};
+
+        [[nodiscard]] bool operator==(
+            const SubOscillatorControls&) const = default;
+    };
+
     AudioEngine();
     ~AudioEngine() override;
 
@@ -118,6 +144,19 @@ public:
     // Selects the waveform shape for a given voice. The waveform
     // index is clamped to the supported range [0, 3].
     void setVoiceWaveform(int index, int waveformIndex);
+
+    // Publishes the sub-oscillator controls for a generator voice.
+    // Values are clamped to the supported ranges and stored in the
+    // voice atomics; the audio thread snapshots them per block.
+    void setVoiceSubOscillators(int index,
+                                const SubOscillatorControls& controls);
+
+    // Publishes the global tonality used by sub-oscillators whose
+    // `tonality` flag is enabled: `scale` holds semitone offsets
+    // relative to `key` (e.g. a major scale 0,2,4,5,7,9,11). A
+    // count of zero disables the snap, leaving pitches untouched.
+    void setTonalizerScale(int key, const std::array<float, 12>& scale,
+                           int count);
 
     // Copies a downsampled snapshot of the recent mono output for a
     // specific voice into `dst`, representing approximately
@@ -509,6 +548,18 @@ private:
         // available; defaults to 1.0 (full sustain) for legacy AR
         // behaviour.
         std::atomic<float> sustainLevel{1.0F};
+        // Sub-oscillator controls published by the UI thread. They
+        // follow the same relaxed-atomic pattern as the fields above
+        // and are read once per block into VoiceBlockControls.
+        std::array<std::atomic<int>, SubOscillatorControls::kMaxSubOscillators>
+            subWaveform{};
+        std::array<std::atomic<float>, SubOscillatorControls::kMaxSubOscillators>
+            subAmplitude{};
+        std::array<std::atomic<float>, SubOscillatorControls::kMaxSubOscillators>
+            subDetune{};
+        std::array<std::atomic<int>, SubOscillatorControls::kMaxSubOscillators>
+            subTranspose{};
+        std::atomic<bool> subTonality{false};
     };
 
     Voice voices_[kMaxVoices];
@@ -516,6 +567,11 @@ private:
 
     // Phase per voice, only touched on the audio thread.
     double phases_[kMaxVoices]{};
+
+    // Phase and noise RNG state per voice sub-oscillator, audio
+    // thread only.
+    double subPhases_[kMaxVoices][SubOscillatorControls::kMaxSubOscillators]{};
+    std::uint32_t subNoiseStates_[kMaxVoices][SubOscillatorControls::kMaxSubOscillators]{};
 
     // Simple per-voice amplitude envelope used to apply ADSR-style
     // shaping to generator output. The envelope is driven entirely
@@ -609,6 +665,14 @@ private:
 
     // Simple per-voice RNG state used for noise waveforms.
     std::uint32_t noiseState_[kMaxVoices]{};
+
+    // Global tonality published by the UI thread from the Tonalizer
+    // controller. Sub-oscillators with the `tonality` flag enabled
+    // snap their pitch to the nearest note of this scale. A count of
+    // zero disables the snap.
+    std::atomic<int> tonalizerKey_{0};
+    std::array<std::atomic<float>, 12> tonalizerScale_{};
+    std::atomic<int> tonalizerScaleCount_{0};
 
     // Audio-thread budget to age out waveform history before sleeping.
     int waveformDrainSamples_{0};

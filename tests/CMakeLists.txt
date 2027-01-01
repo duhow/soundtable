@@ -95,11 +95,12 @@ target_compile_definitions(soundtable-procedural-icon-tests
 )
 add_test(NAME soundtable-procedural-icon-tests COMMAND soundtable-procedural-icon-tests)
 
-# Sub-oscillator layering for Oscillator tangibles: model clamping
-# and table save/load round-trip.
+# Sub-oscillator layering for Oscillator tangibles: model clamping,
+# slider mapping and table save/load round-trip.
 add_executable(soundtable-suboscillator-tests
     suboscillator_tests.cpp
     ../core/src/TableProject.cpp
+    ../core/src/MainComponent_ModulePanelSubOscillators.cpp
 )
 target_link_libraries(soundtable-suboscillator-tests
     PRIVATE

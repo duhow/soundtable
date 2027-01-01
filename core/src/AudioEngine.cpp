@@ -174,6 +174,18 @@ AudioEngine::AudioEngine()
             seed = 1u;
         }
         noiseState_[v] = seed;
+        for (int sub = 0;
+             sub < SubOscillatorControls::kMaxSubOscillators; ++sub) {
+            // Distinct non-zero seed per voice and sub-oscillator so
+            // the xorshift32 RNG never stalls on an all-zero state.
+            std::uint32_t subSeed = seed ^
+                (static_cast<std::uint32_t>(sub + 1) *
+                 static_cast<std::uint32_t>(0xC2B2AE3Du));
+            if (subSeed == 0u) {
+                subSeed = 1u;
+            }
+            subNoiseStates_[v][static_cast<std::size_t>(sub)] = subSeed;
+        }
     }
 
     // Initialise delay line buffers for the global Delay FX bus.
@@ -363,6 +375,17 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
     // step. Read the acknowledgement first so retiring an override cannot
     // expose a snapshot older than the step it acknowledged.
     auto mirroredStep = mirroredSequencerStep_.load(std::memory_order_acquire);
+
+    // One sub-oscillator's controls for a block. The frequency ratios
+    // fold transpose (semitones) and detune (cents) into multiplicative
+    // factors so the sample loop only multiplies.
+    struct SubOscBlockControls {
+        float amplitude;
+        float transposeRatio;
+        float detuneRatio;
+        int waveform;
+    };
+
     struct VoiceBlockControls {
         double frequency;
         double attackSeconds;
@@ -375,6 +398,10 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
         bool hasOneShot;
         bool mixToMaster;
         bool filterOn;
+        std::array<SubOscBlockControls,
+                   SubOscillatorControls::kMaxSubOscillators>
+            subOsc;
+        bool subTonality;
     };
     std::array<VoiceBlockControls, kMaxVoices> voiceControls;
     bool pendingRetrigger[kMaxVoices]{};
@@ -404,7 +431,33 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
             duration > 0.0,
             voice.mixToMaster.load(std::memory_order_relaxed),
             serial == nullptr && voice.filter.apply(sampleRate_, filters_[v]),
+            {},
+            voice.subTonality.load(std::memory_order_relaxed),
         };
+        for (int s = 0;
+             s < SubOscillatorControls::kMaxSubOscillators; ++s) {
+            auto& sub = controls.subOsc[static_cast<std::size_t>(s)];
+            sub.amplitude = juce::jlimit(
+                0.0F, 1.0F,
+                voice.subAmplitude[static_cast<std::size_t>(s)]
+                    .load(std::memory_order_relaxed));
+            sub.waveform = juce::jlimit(
+                0, 3,
+                voice.subWaveform[static_cast<std::size_t>(s)]
+                    .load(std::memory_order_relaxed));
+            const float detuneCents = juce::jlimit(
+                -20.0F, 20.0F,
+                voice.subDetune[static_cast<std::size_t>(s)]
+                    .load(std::memory_order_relaxed));
+            const int transposeSemis = juce::jlimit(
+                -24, 24,
+                voice.subTranspose[static_cast<std::size_t>(s)]
+                    .load(std::memory_order_relaxed));
+            sub.transposeRatio =
+                static_cast<float>(std::pow(2.0, transposeSemis / 12.0));
+            sub.detuneRatio =
+                static_cast<float>(std::pow(2.0, detuneCents / 1200.0));
+        }
         voiceHasWork = voiceHasWork || controls.filterOn ||
             controls.frequency > 0.0 || controls.level > 0.0F ||
             voicePrevTargetLevel_[v] > 0.0 ||
@@ -546,6 +599,44 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
         juce::MathConstants<double>::twoPi / sampleRate_;
     const double renderSampleRate = sampleRate_ > 0.0 ? sampleRate_ : 44100.0;
     const double dt = 1.0 / renderSampleRate;
+
+    // Global tonality snapshot for sub-oscillators whose tonality
+    // flag is enabled. An empty scale disables the snap so pitches
+    // pass through untouched.
+    const int tonalizerKey =
+        tonalizerKey_.load(std::memory_order_relaxed);
+    const int tonalizerScaleCount = juce::jlimit(
+        0, 12, tonalizerScaleCount_.load(std::memory_order_relaxed));
+    std::array<float, 12> tonalizerScale{};
+    for (int i = 0; i < tonalizerScaleCount; ++i) {
+        tonalizerScale[static_cast<std::size_t>(i)] =
+            tonalizerScale_[static_cast<std::size_t>(i)]
+                .load(std::memory_order_relaxed);
+    }
+    const auto snapFrequencyToTonality = [&](const double freqHz) {
+        if (tonalizerScaleCount <= 0 || freqHz <= 0.0) {
+            return freqHz;
+        }
+        constexpr double kA4Hz = 440.0;
+        const double midi =
+            69.0 + 12.0 * std::log2(freqHz / kA4Hz);
+        double bestMidi = midi;
+        double bestDistance = std::numeric_limits<double>::max();
+        for (int i = 0; i < tonalizerScaleCount; ++i) {
+            const double offset =
+                static_cast<double>(tonalizerScale[static_cast<std::size_t>(i)]);
+            const double candidate =
+                static_cast<double>(tonalizerKey) + offset +
+                12.0 * std::round((midi - static_cast<double>(tonalizerKey) -
+                                     offset) / 12.0);
+            const double distance = std::fabs(candidate - midi);
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                bestMidi = candidate;
+            }
+        }
+        return kA4Hz * std::pow(2.0, (bestMidi - 69.0) / 12.0);
+    };
     // Pull active Sampleplay voices into the prepared scratch buffers.
     std::fill(sampleplayLeft_.begin(),
               sampleplayLeft_.begin() + numSamples, 0.0F);
@@ -1254,6 +1345,77 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                             raw = static_cast<float>(std::sin(phase));
                             break;
                         }
+                    }
+
+                    // Layer the enabled sub-oscillators on top of the
+                    // main waveform. They share the voice envelope and
+                    // filter: each contributes amplitude * shape at
+                    // freq * 2^(transpose/12), optionally snapped to
+                    // the global tonality, then fine-detuned.
+                    for (int sub = 0;
+                         sub < SubOscillatorControls::kMaxSubOscillators;
+                         ++sub) {
+                        const auto& subControls =
+                            controls.subOsc[static_cast<std::size_t>(sub)];
+                        if (subControls.amplitude <= 0.0F) {
+                            continue;
+                        }
+
+                        double subFreq =
+                            freq *
+                            static_cast<double>(subControls.transposeRatio);
+                        if (controls.subTonality) {
+                            subFreq = snapFrequencyToTonality(subFreq);
+                        }
+                        subFreq *= static_cast<double>(subControls.detuneRatio);
+
+                        auto& subPhase =
+                            subPhases_[v][static_cast<std::size_t>(sub)];
+                        subPhase += twoPiOverFs * subFreq;
+                        if (subPhase > juce::MathConstants<double>::twoPi) {
+                            subPhase = std::fmod(
+                                subPhase,
+                                juce::MathConstants<double>::twoPi);
+                        }
+
+                        float subSample = 0.0F;
+                        switch (subControls.waveform) {
+                            case 1: {  // Triangle
+                                constexpr double kTwoPi =
+                                    juce::MathConstants<double>::twoPi;
+                                const double t = subPhase * (1.0 / kTwoPi);
+                                subSample = t < 0.5
+                                    ? static_cast<float>(4.0 * t - 1.0)
+                                    : static_cast<float>(3.0 - 4.0 * t);
+                                break;
+                            }
+                            case 2: {  // Square
+                                subSample =
+                                    std::sin(subPhase) >= 0.0 ? 1.0F : -1.0F;
+                                break;
+                            }
+                            case 3: {  // Random (noise)
+                                std::uint32_t state =
+                                    subNoiseStates_[v][static_cast<std::size_t>(sub)];
+                                state ^= state << 13U;
+                                state ^= state >> 17U;
+                                state ^= state << 5U;
+                                subNoiseStates_[v][static_cast<std::size_t>(sub)] =
+                                    state;
+                                subSample = static_cast<float>(
+                                    static_cast<std::int32_t>(state)) /
+                                    2147483647.0F;
+                                break;
+                            }
+                            case 0:
+                            default: {  // Sine
+                                subSample =
+                                    static_cast<float>(std::sin(subPhase));
+                                break;
+                            }
+                        }
+
+                        raw += subControls.amplitude * subSample;
                     }
                 }
 
@@ -2324,6 +2486,47 @@ void AudioEngine::setVoiceWaveform(const int index,
 
     const int clamped = juce::jlimit(0, 3, waveformIndex);
     voices_[index].waveform.store(clamped, std::memory_order_relaxed);
+}
+
+void AudioEngine::setVoiceSubOscillators(
+    const int index, const SubOscillatorControls& controls)
+{
+    if (index < 0 || index >= kMaxVoices) {
+        return;
+    }
+
+    auto& voice = voices_[index];
+    for (int sub = 0; sub < SubOscillatorControls::kMaxSubOscillators;
+         ++sub) {
+        const auto idx = static_cast<std::size_t>(sub);
+        voice.subWaveform[idx].store(
+            juce::jlimit(0, 3, controls.waveform[idx]),
+            std::memory_order_relaxed);
+        voice.subAmplitude[idx].store(
+            juce::jlimit(0.0F, 1.0F, controls.amplitude[idx]),
+            std::memory_order_relaxed);
+        voice.subDetune[idx].store(
+            juce::jlimit(-20.0F, 20.0F, controls.detune[idx]),
+            std::memory_order_relaxed);
+        voice.subTranspose[idx].store(
+            juce::jlimit(-24, 24, controls.transpose[idx]),
+            std::memory_order_relaxed);
+    }
+    voice.subTonality.store(controls.tonality, std::memory_order_relaxed);
+}
+
+void AudioEngine::setTonalizerScale(const int key,
+                                    const std::array<float, 12>& scale,
+                                    const int count)
+{
+    tonalizerKey_.store(key, std::memory_order_relaxed);
+    const int clamped = juce::jlimit(0, 12, count);
+    for (int i = 0; i < 12; ++i) {
+        const auto idx = static_cast<std::size_t>(i);
+        tonalizerScale_[idx].store(
+            i < clamped ? scale[idx] : 0.0F, std::memory_order_relaxed);
+    }
+    tonalizerScaleCount_.store(clamped, std::memory_order_relaxed);
 }
 
 void AudioEngine::setSampleplaySoundfont(const std::string& path)
