@@ -299,7 +299,10 @@ bool ResolvesInsideRoot(const fs::path& root, const fs::path& target)
     return true;
   }
 
-  const std::string prefix = rootReal.string() + fs::path::preferred_separator;
+  // MSVC's STL types preferred_separator as wchar_t; both possible values are
+  // ASCII, so narrowing to char is safe on every platform.
+  const std::string prefix =
+      rootReal.string() + static_cast<char>(fs::path::preferred_separator);
   return parentReal.string().rfind(prefix, 0U) == 0U;
 }
 
