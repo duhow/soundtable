@@ -129,6 +129,22 @@ target_compile_definitions(soundtable-osc-settings-tests
 )
 add_test(NAME soundtable-osc-settings-tests COMMAND soundtable-osc-settings-tests)
 
+# Piano-roll view: ten-row/three-block layout, 13 uniform bars per
+# piano block, MIDI hit mapping and scale membership.
+add_executable(soundtable-piano-roll-tests
+    piano_roll_tests.cpp
+    ../core/src/MainComponent_PianoRoll.cpp
+)
+target_link_libraries(soundtable-piano-roll-tests
+    PRIVATE
+        soundtable-core-lib juce::juce_graphics
+)
+target_compile_definitions(soundtable-piano-roll-tests
+    PRIVATE
+        JUCE_USE_CURL=0
+)
+add_test(NAME soundtable-piano-roll-tests COMMAND soundtable-piano-roll-tests)
+
 # Regression probe for the Envelope panel sustain-bar helpers: the
 # sustain level must be editable on fresh modules with empty envelope
 # points.

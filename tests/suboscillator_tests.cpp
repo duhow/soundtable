@@ -71,15 +71,17 @@ void checkModel()
     assert(!OscillatorModule::is_sub_parameter("sub0_bogus"));
     assert(!OscillatorModule::is_sub_parameter("subt0_amp"));
 
-    // Envelope stays first; the Suboscillators tab sits between
-    // Envelope and Settings.
+    // Envelope stays first; Suboscillators and the Piano roll sit
+    // between Envelope and Settings.
     const auto& tabs = osc.supported_settings_tabs();
-    assert(tabs.size() == 3);
+    assert(tabs.size() == 4);
     assert(tabs[0].kind == AudioModule::SettingsTabKind::kEnvelope);
     assert(tabs[0].icon_id == "tab_envelope");
     assert(tabs[1].kind == AudioModule::SettingsTabKind::kSuboscillators);
     assert(tabs[1].icon_id == "tab_suboscillator");
-    assert(tabs[2].kind == AudioModule::SettingsTabKind::kSettings);
+    assert(tabs[2].kind == AudioModule::SettingsTabKind::kPianoRoll);
+    assert(tabs[2].icon_id == "sampleplay");
+    assert(tabs[3].kind == AudioModule::SettingsTabKind::kSettings);
 }
 
 // Slider mapping: amplitude and detune snap to one decimal, transpose

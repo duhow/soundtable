@@ -5,6 +5,7 @@
 #include "MainComponent_ModulePanelEnvelope.h"
 #include "MainComponent_ModulePanelOscSettings.h"
 #include "MainComponent_ModulePanelSubOscillators.h"
+#include "MainComponent_PianoRoll.h"
 #include "MainComponentHelpers.h"
 #include "core/AudioModules.h"
 
@@ -186,6 +187,10 @@ void InteractionSystem::handlePointerDown(const PointerEvent& event)
                     case Kind::kSuboscillators:
                         panelState.activeTab =
                             MainComponent::ModulePanelState::Tab::kSuboscillators;
+                        break;
+                    case Kind::kPianoRoll:
+                        panelState.activeTab =
+                            MainComponent::ModulePanelState::Tab::kPianoRoll;
                         break;
                     case Kind::kSettings:
                     default:
@@ -427,6 +432,41 @@ void InteractionSystem::handlePointerDown(const PointerEvent& event)
                     }
                     continue;
                 }
+            }
+
+            // Piano-roll tab: bars play notes while the pointer is
+            // held, like a MIDI key; the display strip is purely
+            // informational.
+            if (panelState.activeTab ==
+                    MainComponent::ModulePanelState::Tab::kPianoRoll &&
+                moduleForPanel != nullptr) {
+                auto* oscModule =
+                    dynamic_cast<soundtable::OscillatorModule*>(
+                        const_cast<soundtable::AudioModule*>(
+                            moduleForPanel));
+                if (oscModule == nullptr) {
+                    continue;
+                }
+
+                const auto geom =
+                    computePianoRollGeometry(panelBounds);
+                const auto hit = hitTestPianoRoll(
+                    geom, localPos,
+                    owner_.pianoRollBaseMidi(panelState.moduleId));
+
+                if (hit.kind == PianoRollHitKind::kLowerBar ||
+                    hit.kind == PianoRollHitKind::kUpperBar) {
+                    owner_.pianoRollNoteOn(panelState.moduleId,
+                                           hit.midi);
+                    owner_.activePanelDrag_ =
+                        MainComponent::ActivePanelDrag{
+                            MainComponent::PanelDragKind::kPianoRoll,
+                            panelState.moduleId,
+                            hit.midi};
+                    return;
+                }
+                // Display strip: nothing to interact with.
+                continue;
             }
 
             // Tempo settings tab: start interaction inside the BPM
@@ -2002,6 +2042,60 @@ void InteractionSystem::handlePointerDrag(const PointerEvent& event)
         }
     }
 
+    // Piano-roll drag: sliding across bars retriggers the held note
+    // (glissando-like), like pressing new keys while the first is
+    // still down. The note is released on pointer-up.
+    if (owner_.activePanelDrag_.has_value() &&
+        owner_.activePanelDrag_->kind ==
+            MainComponent::PanelDragKind::kPianoRoll) {
+        const MainComponent::ActivePanelDrag dragState =
+            *owner_.activePanelDrag_;
+
+        const auto& objects = owner_.scene_.objects();
+        const soundtable::ObjectInstance* panelObject = nullptr;
+        for (const auto& [id, obj] : objects) {
+            juce::ignoreUnused(id);
+            if (obj.logical_id() == dragState.moduleId &&
+                !obj.docked() && owner_.isInsideMusicArea(obj)) {
+                panelObject = &obj;
+                break;
+            }
+        }
+
+        if (panelObject != nullptr) {
+            const auto centrePos = MainComponent::objectTableToScreen(
+                *panelObject, bounds);
+            const float cx = centrePos.x;
+            const float cy = centrePos.y;
+
+            const float rotationAngle =
+                owner_.moduleControlRotation(*panelObject);
+
+            juce::Point<float> localPos = position;
+            if (rotationAngle != 0.0F) {
+                localPos = localPos.transformedBy(
+                    juce::AffineTransform::rotation(
+                        -rotationAngle, cx, cy));
+            }
+
+            const auto panelBounds =
+                owner_.getModulePanelBounds(*panelObject, bounds);
+            const auto geom = computePianoRollGeometry(panelBounds);
+            const auto hit = hitTestPianoRoll(
+                geom, localPos,
+                owner_.pianoRollBaseMidi(dragState.moduleId));
+
+            if ((hit.kind == PianoRollHitKind::kLowerBar ||
+                 hit.kind == PianoRollHitKind::kUpperBar) &&
+                hit.midi !=
+                    owner_.pianoRollHeldNote(dragState.moduleId)) {
+                owner_.pianoRollNoteOn(dragState.moduleId, hit.midi);
+            }
+            owner_.requestSceneRepaint();
+            return;
+        }
+    }
+
     // Adjustment mode drag: when the gesture started on the bottom
     // mode button for a given module, interpret horizontal movement in
     // module-local space. Dragging towards the module's local left
@@ -2087,6 +2181,9 @@ void InteractionSystem::handlePointerDrag(const PointerEvent& event)
                         break;
                     case Kind::kSuboscillators:
                         panel.activeTab = MainComponent::ModulePanelState::Tab::kSuboscillators;
+                        break;
+                    case Kind::kPianoRoll:
+                        panel.activeTab = MainComponent::ModulePanelState::Tab::kPianoRoll;
                         break;
                     case Kind::kSettings:
                     default:
@@ -2737,6 +2834,14 @@ void InteractionSystem::handlePointerUp(const PointerEvent& event)
                 // Do not early-return: cut gestures and other state
                 // updates should still be processed.
             }
+        }
+
+        // A held piano-roll bar releases its note on pointer-up,
+        // like letting go of a MIDI key.
+        if (owner_.activePanelDrag_.has_value() &&
+            owner_.activePanelDrag_->kind ==
+                MainComponent::PanelDragKind::kPianoRoll) {
+            owner_.pianoRollNoteOff(owner_.activePanelDrag_->moduleId);
         }
 
         // Clear any active panel drag state after handling pointer-up.

@@ -147,6 +147,7 @@ OscillatorModule::supported_settings_tabs() const
       SettingsTabDescriptor{SettingsTabKind::kEnvelope, "tab_envelope"},
       SettingsTabDescriptor{SettingsTabKind::kSuboscillators,
                             "tab_suboscillator"},
+      SettingsTabDescriptor{SettingsTabKind::kPianoRoll, "sampleplay"},
       SettingsTabDescriptor{SettingsTabKind::kSettings, "tab_settings"},
   };
   return kTabs;

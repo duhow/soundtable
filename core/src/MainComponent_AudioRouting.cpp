@@ -13,6 +13,17 @@
 using soundtable::ui::isConnectionGeometricallyActive;
 using soundtable::ui::makeConnectionKey;
 
+namespace {
+
+// MIDI note number to frequency in Hz (A4 = 69 = 440 Hz), used by
+// the piano-roll playback gate.
+constexpr double midiToHz(const int midi)
+{
+    return 440.0 * std::pow(2.0, (static_cast<double>(midi) - 69.0) / 12.0);
+}
+
+}  // namespace
+
 void MainComponent::updateAudioRoutingAndVoices(
     const std::unordered_map<std::int64_t, soundtable::ObjectInstance>& objects,
     const std::unordered_map<std::string, std::unique_ptr<soundtable::AudioModule>>& modules,
@@ -1092,14 +1103,32 @@ void MainComponent::updateAudioRoutingAndVoices(
             // including release/decay tails, even when the
             // instantaneous chain level or Sequencer-controlled
             // gain drop to zero.
+            // Piano-roll playback gates the oscillator voice like a
+            // MIDI note: while a key is held the voice sounds at the
+            // held pitch; after release the gain drops to zero so
+            // the envelope plays its release tail.
+            double effectiveFrequency = frequency;
+            float effectiveVolumeGain = globalVolumeGain;
+            if (oscModule != nullptr &&
+                pianoRollActiveMidi_.contains(module->id())) {
+                const int held = pianoRollHeldNote(module->id());
+                const int activeMidi =
+                    pianoRollActiveMidi_[module->id()];
+                effectiveFrequency =
+                    held >= 0 ? midiToHz(held) : midiToHz(activeMidi);
+                if (held < 0) {
+                    effectiveVolumeGain = 0.0F;  // note-off
+                }
+            }
+
             if (voiceIndex < AudioEngine::kMaxVoices) {
-                voices[voiceIndex].frequency = frequency;
+                voices[voiceIndex].frequency = effectiveFrequency;
                 // Output level: 0 if muted/held, otherwise normal
                 // level.
                 const float outputLevel =
                     (chainMuted || isBeingHeld)
                         ? 0.0F
-                        : (calculatedLevel * globalVolumeGain);
+                        : (calculatedLevel * effectiveVolumeGain);
                 voices[voiceIndex].level = outputLevel;
                 voices[voiceIndex].downstream = downstreamModule;
                 voices[voiceIndex].feedEffects =

@@ -613,6 +613,8 @@ private:
             kXYControl = 3,
             // Oscillator sub-oscillator layering view.
             kSuboscillators = 4,
+            // Piano-roll view for free real-time note playback.
+            kPianoRoll = 5,
         };
 
         std::string moduleId;
@@ -627,6 +629,24 @@ private:
     // Per-module panel state; allows multiple detail panels to be
     // open simultaneously, one per logical module.
     std::unordered_map<std::string, ModulePanelState> modulePanels_;
+
+    // Piano-roll performance state per module. `pianoRollHeldMidi_`
+    // holds the note currently sustained (absent when idle) and
+    // `pianoRollActiveMidi_` the last note played; both feed the
+    // piano-roll display strip and let the audio routing gate the
+    // oscillator voice like a MIDI note. `pianoRollBaseMidi_`
+    // captures the lower-block octave at the first note-on of a
+    // performance and keeps it fixed while the piano is in use.
+    std::unordered_map<std::string, int> pianoRollHeldMidi_;
+    std::unordered_map<std::string, int> pianoRollActiveMidi_;
+    std::unordered_map<std::string, int> pianoRollBaseMidi_;
+
+    void pianoRollNoteOn(const std::string& moduleId, int midi);
+    void pianoRollNoteOff(const std::string& moduleId);
+    [[nodiscard]] int pianoRollHeldNote(
+        const std::string& moduleId) const;
+    [[nodiscard]] int pianoRollBaseMidi(
+        const std::string& moduleId) const;
 
     // Lightweight per-LoopModule browser state and associated
     // TextScrollList. The concrete behaviour lives in the
@@ -681,6 +701,10 @@ private:
         // sliders in the cog tab. The index identifies the slider:
         // 0 = bite, 1 = sweep.
         kOscSettingSlider,
+        // Pointer held on a piano-roll bar: the gesture owns the
+        // pointer until release so notes play while held, like a
+        // MIDI key. `index` carries the last note-on MIDI value.
+        kPianoRoll,
     };
 
     struct ActivePanelDrag {

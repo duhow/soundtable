@@ -220,6 +220,10 @@ class AudioModule {
     // Sub-oscillator panel used by Oscillator tangibles to layer up
     // to two additional oscillators on top of the main waveform.
     kSuboscillators,
+    // Piano-roll view used by Oscillator tangibles to play
+    // individual notes in free real time. The layout is reusable by
+    // other modules (e.g. a Piano MIDI input).
+    kPianoRoll,
   };
 
   struct SettingsTabDescriptor {

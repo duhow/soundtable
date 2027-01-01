@@ -9,6 +9,7 @@
 #include "MainComponent_ModulePanelEnvelope.h"
 #include "MainComponent_ModulePanelOscSettings.h"
 #include "MainComponent_ModulePanelSubOscillators.h"
+#include "MainComponent_PianoRoll.h"
 #include "MainComponent_PanelWidgets.h"
 #include "core/AudioModules.h"
 
@@ -3696,6 +3697,8 @@ void MainComponent::paintNodeModulePanel(
                 return ModulePanelState::Tab::kXYControl;
             case Kind::kSuboscillators:
                 return ModulePanelState::Tab::kSuboscillators;
+            case Kind::kPianoRoll:
+                return ModulePanelState::Tab::kPianoRoll;
             case Kind::kSettings:
             default:
                 return ModulePanelState::Tab::kSettings;
@@ -3822,6 +3825,40 @@ void MainComponent::paintNodeModulePanel(
             paintModuleSubOscillatorView(
                 g, contentBounds, *oscModule,
                 panelState.selectedSubOscillator, atlasLoaded_, getIcon);
+        }
+    } else if (panelState.activeTab ==
+               ModulePanelState::Tab::kPianoRoll) {
+        const auto* oscModule =
+            dynamic_cast<const soundtable::OscillatorModule*>(
+                moduleForObject);
+
+        if (oscModule == nullptr) {
+            g.drawFittedText("Piano roll not available",
+                              textBounds.toNearestInt(),
+                              juce::Justification::centred, 2);
+        } else {
+            PianoRollVisualState state;
+            state.heldMidi = pianoRollHeldNote(panelState.moduleId);
+
+            // The active note is the oscillator's current pitch:
+            // spinning the module outside the menu moves the red
+            // bar on the display strip.
+            const float freqParam = juce::jlimit(
+                0.0F, 1.0F, oscModule->GetParameterOrDefault(
+                                "freq", oscModule->default_parameter_value(
+                                            "freq")));
+            const double freqHz = oscModule->base_frequency_hz() +
+                oscModule->frequency_range_hz() *
+                    static_cast<double>(freqParam);
+            state.activeMidi =
+                freqHz > 0.0
+                    ? static_cast<int>(std::llround(
+                          69.0 + 12.0 * std::log2(freqHz / 440.0)))
+                    : kPianoRollNoNote;
+
+            paintPianoRollView(
+                g, contentBounds,
+                pianoRollBaseMidi(panelState.moduleId), state);
         }
     } else if (dynamic_cast<const soundtable::OscillatorModule*>(
                    moduleForObject) != nullptr) {

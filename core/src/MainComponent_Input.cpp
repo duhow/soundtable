@@ -211,6 +211,62 @@ void MainComponent::maybeRetriggerOscillatorOnFreqChange(
     audioEngine_.triggerVoiceEnvelope(voiceIndex);
 }
 
+// ------------------------------------------------------------------
+// Piano-roll performance state
+// ------------------------------------------------------------------
+
+void MainComponent::pianoRollNoteOn(const std::string& moduleId,
+                                    const int midi)
+{
+    // Capture the lower-block octave only when a performance starts
+    // (no active note yet). During a performance the roll keeps its
+    // octave and default note fixed, so dragging across notes never
+    // shifts the instrument.
+    const bool startingPerformance =
+        !pianoRollActiveMidi_.contains(moduleId);
+
+    pianoRollHeldMidi_[moduleId] = midi;
+    pianoRollActiveMidi_[moduleId] = midi;
+    if (startingPerformance) {
+        pianoRollBaseMidi_[moduleId] = 12 * (midi / 12);
+    }
+
+    const auto it = moduleVoiceIndex_.find(moduleId);
+    if (it != moduleVoiceIndex_.end() && it->second >= 0 &&
+        it->second < AudioEngine::kMaxVoices) {
+        audioEngine_.triggerVoiceEnvelope(it->second);
+    }
+    requestSceneRepaint();
+}
+
+void MainComponent::pianoRollNoteOff(const std::string& moduleId)
+{
+    pianoRollHeldMidi_.erase(moduleId);
+    // Drop the captured octave so the next performance re-anchors
+    // the roll to the octave of its first note.
+    pianoRollBaseMidi_.erase(moduleId);
+    requestSceneRepaint();
+}
+
+int MainComponent::pianoRollHeldNote(const std::string& moduleId) const
+{
+    const auto it = pianoRollHeldMidi_.find(moduleId);
+    return it != pianoRollHeldMidi_.end() ? it->second : -1;
+}
+
+int MainComponent::pianoRollBaseMidi(const std::string& moduleId) const
+{
+    const auto it = pianoRollBaseMidi_.find(moduleId);
+    if (it != pianoRollBaseMidi_.end()) {
+        return it->second;
+    }
+    // No performance yet: fall back to a fixed middle octave so the
+    // roll always renders somewhere sensible.
+    return 60;
+}
+
+
+
 void MainComponent::updateOscillatorSustainFromEnvelope(
     const std::string& moduleId)
 {
