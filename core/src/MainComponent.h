@@ -330,6 +330,12 @@ private:
     double sequencerPhase_{0.0};
     int sequencerStep_{0};
 
+    // Ring blink: the last step that actually sent a note and the
+    // wall-clock second it fired; the outer ring paints that
+    // segment red and fades it back over a few hundred ms.
+    int sequencerBlinkStep_{-1};
+    double sequencerBlinkSeconds_{0.0};
+
     // Audio sequencer phase/step (16 steps per bar) used by the
     // monophonic runtime of the Sequencer module.
     double sequencerAudioPhase_{0.0};
@@ -615,6 +621,11 @@ private:
             kSuboscillators = 4,
             // Piano-roll view for free real-time note playback.
             kPianoRoll = 5,
+            // Sequencer Monophonic Pitch: 16 bars of semitone
+            // offsets relative to the base note.
+            kSeqPitch = 6,
+            // Sequencer Volume: 16 bars of step velocities.
+            kSeqVolume = 7,
         };
 
         std::string moduleId;
@@ -647,6 +658,14 @@ private:
         const std::string& moduleId) const;
     [[nodiscard]] int pianoRollBaseMidi(
         const std::string& moduleId) const;
+
+    // 16-slot selection ring around a Sequencer node (the module's
+    // outer circle): returns the step index whose slot contains
+    // `position`, or -1 when the pointer misses the ring.
+    [[nodiscard]] int sequencerRingSlotAt(
+        const soundtable::ObjectInstance& object,
+        const juce::Rectangle<float>& bounds,
+        juce::Point<float> position) const;
 
     // Lightweight per-LoopModule browser state and associated
     // TextScrollList. The concrete behaviour lives in the
@@ -705,6 +724,12 @@ private:
         // pointer until release so notes play while held, like a
         // MIDI key. `index` carries the last note-on MIDI value.
         kPianoRoll,
+        // Continuous drag on one of the Sequencer pitch bars; the
+        // index is the step being edited.
+        kSeqPitchBar,
+        // Continuous drag on one of the Sequencer volume bars; the
+        // index is the step being edited.
+        kSeqVolumeBar,
     };
 
     struct ActivePanelDrag {

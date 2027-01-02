@@ -93,6 +93,15 @@ void MainComponent::mouseDoubleClick(const juce::MouseEvent& event)
                     panel.activeTab =
                         ModulePanelState::Tab::kSuboscillators;
                     break;
+                case Kind::kPianoRoll:
+                    panel.activeTab = ModulePanelState::Tab::kPianoRoll;
+                    break;
+                case Kind::kSequencerPitch:
+                    panel.activeTab = ModulePanelState::Tab::kSeqPitch;
+                    break;
+                case Kind::kSequencerVolume:
+                    panel.activeTab = ModulePanelState::Tab::kSeqVolume;
+                    break;
                 case Kind::kSettings:
                 default:
                     panel.activeTab = ModulePanelState::Tab::kSettings;

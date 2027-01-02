@@ -565,13 +565,14 @@ SequencerModule::SequencerModule(const std::string& id)
         demoPreset.steps[static_cast<std::size_t>(i)];
     if (i < kScaleSize) {
       step.enabled = true;
-      step.velocity01 = 1.0F;
       step.pitch = scale[i];
     } else {
       step.enabled = false;
-      step.velocity01 = 0.0F;
       step.pitch = 60;
     }
+    // Volume defaults to unity for every step unless explicitly
+    // defined, even for muted/unselected ones.
+    step.velocity01 = 1.0F;
     // Keep the polyphonic-friendly container in sync with the
     // primary monophonic pitch. Disabled steps expose no pitches.
     step.pitches.clear();
@@ -613,9 +614,8 @@ void SequencerModule::SyncPresetsFromTracks()
       }
 
       // Velocity from volumes vector when present, clamped to [0,1].
-      // Disabled steps must always expose zero velocity so that they
-      // behave as silent pulses, regardless of any volume encoded in
-      // the source track.
+      // Without an explicit volume every step defaults to unity,
+      // even when the step is muted/unselected.
       if (stepIndex < static_cast<int>(track.volumes.size())) {
         float v = track.volumes[static_cast<std::size_t>(stepIndex)];
         if (v < 0.0F) {
@@ -623,11 +623,9 @@ void SequencerModule::SyncPresetsFromTracks()
         } else if (v > 1.0F) {
           v = 1.0F;
         }
-        step.velocity01 = step.enabled ? v : 0.0F;
+        step.velocity01 = v;
       } else {
-        // When no explicit volume is given, enabled steps default to 1
-        // and disabled steps to 0.
-        step.velocity01 = step.enabled ? 1.0F : 0.0F;
+        step.velocity01 = 1.0F;
       }
 
       // Pitch handling depends on the Sequencer version. In version 1
@@ -662,6 +660,22 @@ void SequencerModule::SyncPresetsFromTracks()
 
       step.pitch = pitch;
 
+      // The monophonic panel edits offsets relative to the base
+      // note, so derive the initial offset from the first loaded
+      // step frequency: the melody stays intact around its own
+      // starting note.
+      int refPitch = 60;
+      if (version_ >= 2 && !track.step_frequencies.empty() &&
+          track.step_frequencies[0] > 0.0F) {
+        const double ratio =
+            static_cast<double>(track.step_frequencies[0]) / 440.0;
+        if (ratio > 0.0) {
+          refPitch = static_cast<int>(std::lround(
+              69.0 + 12.0 * std::log(ratio) / std::log(2.0)));
+        }
+      }
+      step.pitchOffset = std::clamp(pitch - refPitch, -12, 12);
+
       // For now, represent the step's pitch as a single-entry
       // polyphonic list when enabled, so future runtimes can
       // iterate `pitches` directly without changing how presets
@@ -672,6 +686,97 @@ void SequencerModule::SyncPresetsFromTracks()
       }
     }
   }
+}
+
+void SequencerModule::on_mode_changed(const int newIndex,
+                                      const AudioModuleMode& mode)
+{
+    AudioModule::on_mode_changed(newIndex, mode);
+    mode_ = static_cast<Mode>(std::clamp(newIndex, 0, 2));
+}
+
+int SequencerModule::step_pitch_offset(const int stepIndex) const
+{
+  if (stepIndex < 0 || stepIndex >= SequencerPreset::kNumSteps) {
+    return 0;
+  }
+  return presets_[static_cast<std::size_t>(current_preset_)]
+      .steps[static_cast<std::size_t>(stepIndex)].pitchOffset;
+}
+
+void SequencerModule::set_step_pitch_offset(const int stepIndex,
+                                            const int semitones)
+{
+  if (stepIndex < 0 || stepIndex >= SequencerPreset::kNumSteps) {
+    return;
+  }
+  presets_[static_cast<std::size_t>(current_preset_)]
+      .steps[static_cast<std::size_t>(stepIndex)].pitchOffset =
+      std::clamp(semitones, -12, 12);
+}
+
+float SequencerModule::step_velocity(const int stepIndex) const
+{
+  if (stepIndex < 0 || stepIndex >= SequencerPreset::kNumSteps) {
+    return 0.0F;
+  }
+  return presets_[static_cast<std::size_t>(current_preset_)]
+      .steps[static_cast<std::size_t>(stepIndex)].velocity01;
+}
+
+void SequencerModule::set_step_velocity(const int stepIndex,
+                                        const float value01)
+{
+  if (stepIndex < 0 || stepIndex >= SequencerPreset::kNumSteps) {
+    return;
+  }
+  presets_[static_cast<std::size_t>(current_preset_)]
+      .steps[static_cast<std::size_t>(stepIndex)].velocity01 =
+      std::isfinite(value01) ? std::clamp(value01, 0.0F, 1.0F) : 0.0F;
+}
+
+bool SequencerModule::step_enabled(const int stepIndex) const
+{
+  if (stepIndex < 0 || stepIndex >= SequencerPreset::kNumSteps) {
+    return false;
+  }
+  return presets_[static_cast<std::size_t>(current_preset_)]
+      .steps[static_cast<std::size_t>(stepIndex)].enabled;
+}
+
+void SequencerModule::set_step_enabled(const int stepIndex,
+                                       const bool enabled)
+{
+  if (stepIndex < 0 || stepIndex >= SequencerPreset::kNumSteps) {
+    return;
+  }
+  auto& step = presets_[static_cast<std::size_t>(current_preset_)]
+                   .steps[static_cast<std::size_t>(stepIndex)];
+  step.enabled = enabled;
+}
+
+const AudioModule::SettingsTabs&
+SequencerModule::supported_settings_tabs() const
+{
+  static SettingsTabs kTabs;
+  static int cachedMode = -1;
+
+  const int currentMode = static_cast<int>(mode_);
+  if (cachedMode != currentMode) {
+    cachedMode = currentMode;
+    kTabs.clear();
+    if (currentMode == static_cast<int>(Mode::kMonophonic)) {
+      kTabs.push_back(
+          SettingsTabDescriptor{SettingsTabKind::kSequencerPitch,
+                                "tab_bars"});
+    }
+    kTabs.push_back(SettingsTabDescriptor{
+        SettingsTabKind::kSequencerVolume, "volume"});
+    kTabs.push_back(
+        SettingsTabDescriptor{SettingsTabKind::kSettings,
+                              "tab_settings"});
+  }
+  return kTabs;
 }
 
 DelayModule::DelayModule(const std::string& id)

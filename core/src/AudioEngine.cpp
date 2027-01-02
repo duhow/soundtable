@@ -1298,9 +1298,17 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
                 const auto voiceIndex = static_cast<std::size_t>(v);
                 const auto& controls = voiceControls[voiceIndex];
                 const auto& sequenced = sequencedVoices_[voiceIndex];
-                const double targetFreq = sequenced.frequencyHz > 0.0
-                    ? sequenced.frequencyHz
-                    : controls.frequency;
+                // A voice bound to a sequencer behaves like a MIDI
+                // output: it plays the sequencer's note only. The
+                // module's own pitch is a fallback for voices no
+                // sequencer drives, never a second simultaneous
+                // note under the sequenced one.
+                const double targetFreq =
+                    sequenced.frequencyHz > 0.0
+                        ? sequenced.frequencyHz
+                        : (voiceSequences[voiceIndex] != nullptr
+                                ? 0.0
+                                : controls.frequency);
 
                 // Sweep (portamento): glide the voice pitch towards
                 // the target note with a time constant proportional

@@ -8,6 +8,7 @@
 #include "MainComponentHelpers.h"
 #include "MainComponent_ModulePanelEnvelope.h"
 #include "MainComponent_ModulePanelOscSettings.h"
+#include "MainComponent_ModulePanelSequencer.h"
 #include "MainComponent_ModulePanelSubOscillators.h"
 #include "MainComponent_PianoRoll.h"
 #include "MainComponent_PanelWidgets.h"
@@ -3699,6 +3700,10 @@ void MainComponent::paintNodeModulePanel(
                 return ModulePanelState::Tab::kSuboscillators;
             case Kind::kPianoRoll:
                 return ModulePanelState::Tab::kPianoRoll;
+            case Kind::kSequencerPitch:
+                return ModulePanelState::Tab::kSeqPitch;
+            case Kind::kSequencerVolume:
+                return ModulePanelState::Tab::kSeqVolume;
             case Kind::kSettings:
             default:
                 return ModulePanelState::Tab::kSettings;
@@ -3859,6 +3864,26 @@ void MainComponent::paintNodeModulePanel(
             paintPianoRollView(
                 g, contentBounds,
                 pianoRollBaseMidi(panelState.moduleId), state);
+        }
+    } else if (panelState.activeTab ==
+                   ModulePanelState::Tab::kSeqPitch ||
+               panelState.activeTab ==
+                   ModulePanelState::Tab::kSeqVolume) {
+        const auto* seqModule =
+            dynamic_cast<const soundtable::SequencerModule*>(
+                moduleForObject);
+
+        if (seqModule == nullptr) {
+            g.drawFittedText("Sequencer settings not available",
+                              textBounds.toNearestInt(),
+                              juce::Justification::centred, 2);
+        } else {
+            paintSequencerBarsView(
+                g, contentBounds, *seqModule,
+                panelState.activeTab ==
+                        ModulePanelState::Tab::kSeqPitch
+                    ? SequencerPanelKind::kPitch
+                    : SequencerPanelKind::kVolume);
         }
     } else if (dynamic_cast<const soundtable::OscillatorModule*>(
                    moduleForObject) != nullptr) {
@@ -4439,6 +4464,29 @@ void MainComponent::paintNodeLabelsAndLoopTrail(
     }
 }
 
+namespace {
+
+// Angle of one 16-slot selection slot around a Sequencer node: an
+// almost complete circle (~300°) leaving a 60° gap at the module's
+// local bottom. The rotation matches the node transform
+// (moduleControlRotation), so the ring — with its rectangles
+// oriented tangentially like the other modules' radial controls —
+// turns while the module is dragged/rotated on the table. Shared by
+// the ring paint and its hit-testing so taps and marks always agree.
+float sequencerSlotAngle(const int slot, const float rotation)
+{
+    constexpr float kGapHalf =
+        juce::MathConstants<float>::pi / 6.0F;  // 30° half-gap
+    const float start =
+        rotation + juce::MathConstants<float>::halfPi + kGapHalf;
+    const float sweep = 2.0F * juce::MathConstants<float>::pi -
+                        2.0F * kGapHalf;
+    return start + sweep * static_cast<float>(slot) /
+                   static_cast<float>(kSequencerPanelBars - 1);
+}
+
+}  // namespace
+
 void MainComponent::paintSequencerOverlays(
     juce::Graphics& g,
     const juce::Rectangle<float>& bounds,
@@ -4456,6 +4504,78 @@ void MainComponent::paintSequencerOverlays(
         const auto centrePos = objectTableToScreen(object, bounds);
         const auto cx = centrePos.x;
         const auto cy = centrePos.y;
+
+        // 16-slot selection ring on the module's outer circle: small
+        // rectangles next to each other following an almost
+        // complete circle, leaving the bottom open so they never
+        // cover the subtype icon. Selected steps read bright.
+        {
+            const auto& modules = scene_.modules();
+            const auto modIt = modules.find(object.logical_id());
+            const auto* seqModule =
+                modIt != modules.end() && modIt->second != nullptr
+                    ? dynamic_cast<const soundtable::SequencerModule*>(
+                          modIt->second.get())
+                    : nullptr;
+            if (seqModule != nullptr && isInsideMusicArea(object)) {
+                // The segment that just sent a note flashes red and
+                // fades back to its previous colour.
+                constexpr float kBlinkSeconds = 0.3F;
+                const float blinkElapsed = static_cast<float>(
+                    juce::Time::getMillisecondCounterHiRes() / 1000.0 -
+                    sequencerBlinkSeconds_);
+
+                for (int i = 0; i < kSequencerPanelBars; ++i) {
+                    const float a = sequencerSlotAngle(
+                        i, moduleControlRotation(object));
+                    const float x =
+                        cx + kSequencerRingRadius * std::cos(a);
+                    const float y =
+                        cy + kSequencerRingRadius * std::sin(a);
+                    const bool selected = seqModule->step_enabled(i);
+
+                    float alpha = selected ? 0.85F : 0.25F;
+                    int r = 255;
+                    int gg = 255;
+                    int b = 255;
+                    const float blink =
+                        i == sequencerBlinkStep_ && blinkElapsed >= 0.0F
+                            ? juce::jlimit(0.0F, 1.0F,
+                                           1.0F -
+                                               blinkElapsed /
+                                                   kBlinkSeconds)
+                            : 0.0F;
+                    if (blink > 0.0F) {
+                        // Strong red, and raised alpha so the flash
+                        // also reads on muted (dim) segments.
+                        r = static_cast<int>(255.0F +
+                                             (0xE0 - 255.0F) * blink);
+                        gg = static_cast<int>(255.0F +
+                                              (0x3A - 255.0F) * blink);
+                        b = static_cast<int>(255.0F +
+                                             (0x3A - 255.0F) * blink);
+                        const float blinkAlpha =
+                            selected ? 0.85F : 0.25F;
+                        alpha = blinkAlpha +
+                                (0.95F - blinkAlpha) * blink;
+                    }
+                    g.setColour(juce::Colour::fromRGB(
+                                    static_cast<juce::uint8>(r),
+                                    static_cast<juce::uint8>(gg),
+                                    static_cast<juce::uint8>(b))
+                                    .withAlpha(alpha));
+                    // Tangential marks: each rectangle lies along
+                    // the ring like the other modules' radial
+                    // controls, and the whole ring rotates with the
+                    // module.
+                    juce::Graphics::ScopedSaveState slotState(g);
+                    g.addTransform(juce::AffineTransform::rotation(
+                        a + juce::MathConstants<float>::halfPi, x, y));
+                    g.fillRect(x - 5.0F, y - 1.5F, 10.0F, 3.0F);
+                }
+                continue;
+            }
+        }
 
         // Simple sequencer: attach to any object whose logical_id starts
         // with "seq" for now. When the object is in the musical area
@@ -4509,6 +4629,49 @@ void MainComponent::paintSequencerOverlays(
             }
         }
     }
+}
+
+int MainComponent::sequencerRingSlotAt(
+    const soundtable::ObjectInstance& object,
+    const juce::Rectangle<float>& bounds,
+    juce::Point<float> position) const
+{
+    const auto centrePos = objectTableToScreen(object, bounds);
+    // Roomy tap targets: an oriented pad around each rectangle —
+    // the drawn mark is 10x3px, and the pad extends ~9px above and
+    // below it along the rectangle's own direction so taps around
+    // the whole segment work, not just near its sides. Neighbour
+    // pads overlap slightly; the closest one wins.
+    constexpr float kSlotHitHalfLength = 6.5F;
+    constexpr float kSlotHitHalfHeight = 10.5F;
+
+    int best = -1;
+    float bestDistSq = 1.0e18F;
+    for (int i = 0; i < kSequencerPanelBars; ++i) {
+        const float a =
+            sequencerSlotAngle(i, moduleControlRotation(object));
+        const float x = centrePos.x + kSequencerRingRadius * std::cos(a);
+        const float y = centrePos.y + kSequencerRingRadius * std::sin(a);
+
+        // Pointer in the slot's local frame (tangential/long axis
+        // = localX, radial/up-down = localY).
+        const float dx = position.x - x;
+        const float dy = position.y - y;
+        const float ca = std::cos(a + juce::MathConstants<float>::halfPi);
+        const float sa = std::sin(a + juce::MathConstants<float>::halfPi);
+        const float localX = dx * ca + dy * sa;
+        const float localY = -dx * sa + dy * ca;
+
+        if (std::fabs(localX) <= kSlotHitHalfLength &&
+            std::fabs(localY) <= kSlotHitHalfHeight) {
+            const float distSq = localX * localX + localY * localY;
+            if (distSq <= bestDistSq) {
+                bestDistSq = distSq;
+                best = i;
+            }
+        }
+    }
+    return best;
 }
 
 void MainComponent::paintDockAndHud(

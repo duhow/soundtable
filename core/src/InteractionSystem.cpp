@@ -4,6 +4,7 @@
 #include "MainComponent.h"
 #include "MainComponent_ModulePanelEnvelope.h"
 #include "MainComponent_ModulePanelOscSettings.h"
+#include "MainComponent_ModulePanelSequencer.h"
 #include "MainComponent_ModulePanelSubOscillators.h"
 #include "MainComponent_PianoRoll.h"
 #include "MainComponentHelpers.h"
@@ -191,6 +192,14 @@ void InteractionSystem::handlePointerDown(const PointerEvent& event)
                     case Kind::kPianoRoll:
                         panelState.activeTab =
                             MainComponent::ModulePanelState::Tab::kPianoRoll;
+                        break;
+                    case Kind::kSequencerPitch:
+                        panelState.activeTab =
+                            MainComponent::ModulePanelState::Tab::kSeqPitch;
+                        break;
+                    case Kind::kSequencerVolume:
+                        panelState.activeTab =
+                            MainComponent::ModulePanelState::Tab::kSeqVolume;
                         break;
                     case Kind::kSettings:
                     default:
@@ -466,6 +475,48 @@ void InteractionSystem::handlePointerDown(const PointerEvent& event)
                     return;
                 }
                 // Display strip: nothing to interact with.
+                continue;
+            }
+
+            // Sequencer pitch/volume tabs: a tap on a bar applies
+            // the value immediately and starts a continuous drag,
+            // like the other panel sliders.
+            if ((panelState.activeTab ==
+                     MainComponent::ModulePanelState::Tab::kSeqPitch ||
+                 panelState.activeTab ==
+                     MainComponent::ModulePanelState::Tab::kSeqVolume) &&
+                moduleForPanel != nullptr) {
+                auto* seqModule =
+                    dynamic_cast<soundtable::SequencerModule*>(
+                        const_cast<soundtable::AudioModule*>(
+                            moduleForPanel));
+                if (seqModule == nullptr) {
+                    continue;
+                }
+
+                const auto geom =
+                    computeSequencerBarsGeometry(panelBounds);
+                const int bar = hitTestSequencerBars(geom, localPos);
+                if (bar >= 0) {
+                    const SequencerPanelKind kind =
+                        panelState.activeTab ==
+                                MainComponent::ModulePanelState::
+                                    Tab::kSeqPitch
+                            ? SequencerPanelKind::kPitch
+                            : SequencerPanelKind::kVolume;
+                    applySequencerBarDrag(*seqModule, kind, bar,
+                                          localPos, geom.bars[bar]);
+                    owner_.activePanelDrag_ =
+                        MainComponent::ActivePanelDrag{
+                            kind == SequencerPanelKind::kPitch
+                                ? MainComponent::PanelDragKind::
+                                      kSeqPitchBar
+                                : MainComponent::PanelDragKind::
+                                      kSeqVolumeBar,
+                            panelState.moduleId, bar};
+                    owner_.requestSceneRepaint();
+                    return;
+                }
                 continue;
             }
 
@@ -1470,6 +1521,38 @@ void InteractionSystem::handlePointerDrag(const PointerEvent& event)
             owner_.touchTrail_.erase(owner_.touchTrail_.begin());
         }
 
+        // 16-slot selection ring around Sequencer nodes: tapping a
+        // slot toggles that sequence step's selection.
+        {
+            const auto bounds = owner_.getLocalBounds().toFloat();
+            const auto& objects = owner_.scene_.objects();
+            const auto& modules = owner_.scene_.modules();
+            for (const auto& [id, obj] : objects) {
+                juce::ignoreUnused(id);
+                if (obj.docked() || !owner_.isInsideMusicArea(obj)) {
+                    continue;
+                }
+                const auto modIt = modules.find(obj.logical_id());
+                if (modIt == modules.end() || modIt->second == nullptr) {
+                    continue;
+                }
+                auto* seqModule =
+                    dynamic_cast<soundtable::SequencerModule*>(
+                        modIt->second.get());
+                if (seqModule == nullptr) {
+                    continue;
+                }
+                const int slot =
+                    owner_.sequencerRingSlotAt(obj, bounds, position);
+                if (slot >= 0) {
+                    seqModule->set_step_enabled(
+                        slot, !seqModule->step_enabled(slot));
+                    owner_.requestSceneRepaint();
+                    return;
+                }
+            }
+        }
+
         // Before line cutting, allow scrolling inside an open
         // TextScroll-based module panel (LoopFiles, Tempo presets)
         // by dragging over its TextScrollList, but only when a drag
@@ -2096,6 +2179,79 @@ void InteractionSystem::handlePointerDrag(const PointerEvent& event)
         }
     }
 
+    // Continuous Sequencer pitch/volume bar adjustment while
+    // dragging, same gesture ownership rules as the other panel
+    // sliders.
+    if (owner_.activePanelDrag_.has_value() &&
+        (owner_.activePanelDrag_->kind ==
+             MainComponent::PanelDragKind::kSeqPitchBar ||
+         owner_.activePanelDrag_->kind ==
+             MainComponent::PanelDragKind::kSeqVolumeBar)) {
+        const MainComponent::ActivePanelDrag dragState =
+            *owner_.activePanelDrag_;
+
+        const auto& modules = owner_.scene_.modules();
+        const auto& objects = owner_.scene_.objects();
+
+        const auto modIt = modules.find(dragState.moduleId);
+        if (modIt != modules.end() && modIt->second != nullptr) {
+            auto* seqModule =
+                dynamic_cast<soundtable::SequencerModule*>(
+                    modIt->second.get());
+
+            const soundtable::ObjectInstance* panelObject = nullptr;
+            for (const auto& [id, obj] : objects) {
+                juce::ignoreUnused(id);
+                if (obj.logical_id() == dragState.moduleId &&
+                    !obj.docked() && owner_.isInsideMusicArea(obj)) {
+                    panelObject = &obj;
+                    break;
+                }
+            }
+
+            if (seqModule != nullptr && panelObject != nullptr &&
+                dragState.index >= 0 &&
+                dragState.index < kSequencerPanelBars) {
+                const auto centrePos =
+                    MainComponent::objectTableToScreen(*panelObject,
+                                                       bounds);
+                const float cx = centrePos.x;
+                const float cy = centrePos.y;
+
+                const float rotationAngle =
+                    owner_.moduleControlRotation(*panelObject);
+
+                juce::Point<float> localPos = position;
+                if (rotationAngle != 0.0F) {
+                    localPos = localPos.transformedBy(
+                        juce::AffineTransform::rotation(
+                            -rotationAngle, cx, cy));
+                }
+
+                const auto panelBounds =
+                    owner_.getModulePanelBounds(*panelObject, bounds);
+                const auto geom =
+                    computeSequencerBarsGeometry(panelBounds);
+
+                // Track the pointer by position so drawing across
+                // the panel edits every bar it crosses, not just
+                // the one where the gesture started.
+                const int bar = hitTestSequencerBars(geom, localPos);
+                if (bar >= 0) {
+                    applySequencerBarDrag(
+                        *seqModule,
+                        dragState.kind ==
+                                MainComponent::PanelDragKind::kSeqPitchBar
+                            ? SequencerPanelKind::kPitch
+                            : SequencerPanelKind::kVolume,
+                        bar, localPos, geom.bars[static_cast<std::size_t>(bar)]);
+                    owner_.requestSceneRepaint();
+                    return;
+                }
+            }
+        }
+    }
+
     // Adjustment mode drag: when the gesture started on the bottom
     // mode button for a given module, interpret horizontal movement in
     // module-local space. Dragging towards the module's local left
@@ -2184,6 +2340,12 @@ void InteractionSystem::handlePointerDrag(const PointerEvent& event)
                         break;
                     case Kind::kPianoRoll:
                         panel.activeTab = MainComponent::ModulePanelState::Tab::kPianoRoll;
+                        break;
+                    case Kind::kSequencerPitch:
+                        panel.activeTab = MainComponent::ModulePanelState::Tab::kSeqPitch;
+                        break;
+                    case Kind::kSequencerVolume:
+                        panel.activeTab = MainComponent::ModulePanelState::Tab::kSeqVolume;
                         break;
                     case Kind::kSettings:
                     default:

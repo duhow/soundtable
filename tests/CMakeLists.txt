@@ -145,6 +145,22 @@ target_compile_definitions(soundtable-piano-roll-tests
 )
 add_test(NAME soundtable-piano-roll-tests COMMAND soundtable-piano-roll-tests)
 
+# Sequencer bar panels: model clamping and selection semantics,
+# mode-dependent tabs, sixteen-bar geometry and drag mapping.
+add_executable(soundtable-sequencer-tests
+    sequencer_tests.cpp
+    ../core/src/MainComponent_ModulePanelSequencer.cpp
+)
+target_link_libraries(soundtable-sequencer-tests
+    PRIVATE
+        soundtable-core-lib juce::juce_graphics
+)
+target_compile_definitions(soundtable-sequencer-tests
+    PRIVATE
+        JUCE_USE_CURL=0
+)
+add_test(NAME soundtable-sequencer-tests COMMAND soundtable-sequencer-tests)
+
 # Regression probe for the Envelope panel sustain-bar helpers: the
 # sustain level must be editable on fresh modules with empty envelope
 # points.

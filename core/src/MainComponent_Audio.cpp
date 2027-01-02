@@ -169,14 +169,47 @@ void MainComponent::prepareSampleplaySchedule(
                         continue;
                     }
                     sequenced = true;
-                    if (sequencer->version() >= 2 && osc->frequency_range_hz() > 0.0) {
-                        const auto pitch = juce::jlimit(0, 127, event.pitch);
-                        const double targetHz =
-                            440.0 * std::pow(2.0, (pitch - 69.0) / 12.0);
-                        const auto norm = juce::jlimit(0.0F, 1.0F, static_cast<float>(
-                            (targetHz - osc->base_frequency_hz()) / osc->frequency_range_hz()));
-                        action.frequencyHz = osc->base_frequency_hz() +
-                            osc->frequency_range_hz() * static_cast<double>(norm);
+                    if (osc->frequency_range_hz() > 0.0) {
+                        // The monophonic pitch panel edits semitone
+                        // offsets relative to the generator's current
+                        // base note; other modes keep the absolute
+                        // per-step MIDI pitch from the .rtp data.
+                        const float oscFreqParam = juce::jlimit(
+                            0.0F, 1.0F,
+                            osc->GetParameterOrDefault(
+                                "freq", osc->default_parameter_value("freq")));
+                        const double oscHz =
+                            osc->base_frequency_hz() +
+                            osc->frequency_range_hz() *
+                                static_cast<double>(oscFreqParam);
+                        double targetHz = 0.0;
+                        if (sequencer->mode() ==
+                            soundtable::SequencerModule::Mode::
+                                kMonophonic) {
+                            targetHz =
+                                oscHz *
+                                std::pow(2.0,
+                                         static_cast<double>(
+                                             event.pitchOffset) /
+                                             12.0);
+                        } else if (sequencer->version() >= 2) {
+                            const auto pitch =
+                                juce::jlimit(0, 127, event.pitch);
+                            targetHz = 440.0 *
+                                std::pow(2.0, (pitch - 69.0) / 12.0);
+                        }
+                        if (targetHz > 0.0) {
+                            const auto norm = juce::jlimit(
+                                0.0F, 1.0F,
+                                static_cast<float>(
+                                    (targetHz -
+                                         osc->base_frequency_hz()) /
+                                    osc->frequency_range_hz()));
+                            action.frequencyHz =
+                                osc->base_frequency_hz() +
+                                osc->frequency_range_hz() *
+                                    static_cast<double>(norm);
+                        }
                     }
                     if (sequencerControlsVolume_) {
                         action.gain = juce::jlimit(0.0F, 1.0F, event.velocity01);
@@ -839,6 +872,7 @@ void MainComponent::runSequencerStep(
 
         // Sampleplay events are compiled separately; this UI path
         // currently drives only oscillator steps.
+        bool fired = false;
         for (const auto& edge : graphEdges) {
             if (edge.from_module_id != id) {
                 continue;
@@ -882,6 +916,8 @@ void MainComponent::runSequencerStep(
             if (isConnectionMuted(tmpConn)) {
                 continue;
             }
+
+            fired = true;
 
             soundtable::MidiNoteEvent noteEvent;
             noteEvent.channel = 0;
@@ -927,6 +963,14 @@ void MainComponent::runSequencerStep(
                 // The audio callback retriggers the envelope on the
                 // step's frame; this path only mirrors parameters.
             }
+        }
+
+        // Stamp the ring blink: this step sent a note to a connected
+        // output, so its outer segment flashes red and fades back.
+        if (fired) {
+            sequencerBlinkStep_ = stepIndex;
+            sequencerBlinkSeconds_ =
+                juce::Time::getMillisecondCounterHiRes() / 1000.0;
         }
     }
 }

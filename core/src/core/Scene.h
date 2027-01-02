@@ -224,6 +224,11 @@ class AudioModule {
     // individual notes in free real time. The layout is reusable by
     // other modules (e.g. a Piano MIDI input).
     kPianoRoll,
+    // Monophonic pitch panel: 16 bars drawing a melody line of
+    // semitone offsets relative to the generator's base note.
+    kSequencerPitch,
+    // Velocity panel: 16 bars with each step's volume in [0, 1].
+    kSequencerVolume,
   };
 
   struct SettingsTabDescriptor {

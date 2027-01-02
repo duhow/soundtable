@@ -142,6 +142,8 @@ target_sources(${PROJECT_NAME}
         src/MainComponent_ModulePanelSubOscillators.h
         src/MainComponent_PianoRoll.cpp
         src/MainComponent_PianoRoll.h
+        src/MainComponent_ModulePanelSequencer.cpp
+        src/MainComponent_ModulePanelSequencer.h
         src/MainComponent_TextScroll.cpp
         src/MainComponent_TextScroll.h
         src/MainComponent_XYControl.cpp

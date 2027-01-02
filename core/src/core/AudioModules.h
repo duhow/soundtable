@@ -219,6 +219,10 @@ struct SequencerStep {
                 bool enabled{true};
                 float velocity01{1.0F};
                 int pitch{60};  // Primary MIDI note, C4 by default.
+                // Monophonic pitch panel: semitone offset relative
+                // to the controlled generator's base note, [-12,12].
+                // 0 (centre) is the base note itself.
+                int pitchOffset{0};
                 std::vector<int> pitches;  // Optional polyphonic pitches.
 };
 
@@ -578,6 +582,12 @@ class SequencerModule : public AudioModule {
                 // High-level presets/steps API (MVP: monophonic only).
                 [[nodiscard]] Mode mode() const { return mode_; }
 
+        protected:
+                void on_mode_changed(int newIndex,
+                                     const AudioModuleMode& mode) override;
+
+        public:
+
                 static constexpr int kNumPresets = 6;
                 [[nodiscard]] int current_preset() const { return current_preset_; }
                 void set_current_preset(int index)
@@ -600,6 +610,28 @@ class SequencerModule : public AudioModule {
                 {
                         return presets_[static_cast<std::size_t>(index)];
                 }
+
+                // ------------------------------------------------------------------
+                // Monophonic pitch / volume panel controls on the current
+                // preset. The pitch panel edits semitone offsets relative
+                // to the generator's base note; the volume panel edits
+                // each step's velocity.
+                // ------------------------------------------------------------------
+
+                [[nodiscard]] int step_pitch_offset(int stepIndex) const;
+                void set_step_pitch_offset(int stepIndex, int semitones);
+
+                [[nodiscard]] float step_velocity(int stepIndex) const;
+                void set_step_velocity(int stepIndex, float value01);
+
+                [[nodiscard]] bool step_enabled(int stepIndex) const;
+                void set_step_enabled(int stepIndex, bool enabled);
+
+                // Monophonic Pitch (tab_bars) while the monophonic
+                // mode is active, Volume (volume) always, then the
+                // generic Settings tab.
+                [[nodiscard]] const SettingsTabs&
+                supported_settings_tabs() const override;
 
                 // Populate high-level presets/steps from low-level
                 // SequenceTrack data loaded from .rtp files.

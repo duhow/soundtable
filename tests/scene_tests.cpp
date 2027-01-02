@@ -334,8 +334,10 @@ int main()
                 assert(step.velocity01 >= 0.0F && step.velocity01 <= 1.0F);
             } else {
                 assert(!step.enabled);
-                // In v1 disabled steps expose zero velocity.
-                assert(step.velocity01 == 0.0F);
+                // Volume is independent of selection: disabled
+                // steps keep their defined/default volume.
+                assert(step.velocity01 >= 0.0F &&
+                       step.velocity01 <= 1.0F);
             }
 
             // In version 1 all steps share the same pitch by design
