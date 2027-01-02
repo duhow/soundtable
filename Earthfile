@@ -47,6 +47,11 @@ the-base:
             libfluidsynth-dev \
             libopencv-dev
 
+    # El límite por defecto de ccache (5G) queda justo para JUCE + app + tests
+    # en dos configuraciones (Release y Debug); da margen para que las entradas
+    # no se evicten entre builds.
+    ENV CCACHE_MAXSIZE=10G
+
     WORKDIR /opt/soundtable
 
     COPY reacTIVision ./reacTIVision
@@ -116,11 +121,13 @@ version-info:
 # Target principal: compila soundtable-core (JUCE) y soundtable-tracker (OpenCV)
 #
 # Estrategia de cacheo:
-#  - ccache montado como cache mount: los objetos de JUCE/terceros que no
-#    cambian se recuperan sin recompilar.
-#  - Directorio de build persistente (cache mount): cmake/ninja hacen builds
-#    incrementales de verdad, solo se recompilan los TUs modificados.
-#    +sync-mtimes garantiza que los mtimes reflejen cambios de contenido.
+#  - ccache montado como cache mount (compartido con +test): los objetos de
+#    JUCE/terceros que no cambian se recuperan sin recompilar.
+#  - Directorio de build persistente POR CONFIGURACIÓN (build-release aquí,
+#    build-tests en +test): cmake/ninja hacen builds incrementales de verdad y
+#    alternar +build y +test ya no pisa el CMakeCache del otro, que forzaba un
+#    rebuild completo. +sync-mtimes garantiza que los mtimes reflejen cambios
+#    de contenido.
 #  - Los binarios se copian a dist/ (dentro de la imagen, fuera del mount)
 #    porque SAVE ARTIFACT no ve el contenido de un cache mount.
 
@@ -132,9 +139,9 @@ build:
     COPY +version-info/version.txt ./version.txt
 
     RUN --mount=type=cache,target=/root/.cache/ccache,sharing=locked \
-        --mount=type=cache,target=/opt/soundtable/build,sharing=locked \
-        mkdir -p build dist && \
-        cd build && \
+        --mount=type=cache,target=/opt/soundtable/build-release,sharing=locked \
+        mkdir -p build-release dist && \
+        cd build-release && \
         cmake -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DSOUNDTABLE_BUILD_TESTS=OFF \
@@ -344,13 +351,21 @@ windows:
     SAVE ARTIFACT windows-x64 AS LOCAL build/windows-x64
 
 
-# Target AppImage: genera un AppImage con todas las dependencias necesarias
+# Target AppDir: ensambla el árbol AppDir completo — binarios, clausura de
+# dependencias vía linuxdeploy, poda de librerías, cirugía de binding lazy y
+# smoke test — y lo exporta como directorio local en build/AppDir.
+#
+# El bucle de iteración no pasa por aquí: tools/refresh-appdir.sh copia los
+# binarios de +build dentro de build/AppDir ya ensamblado (AppRun exporta
+# LD_LIBRARY_PATH, así cualquier binario resuelve sus librerías en el host).
+# +appdir vuelve a ejecutarse solo cuando cambia el conjunto de dependencias
+# de los binarios (p. ej. al enlazar una librería nueva).
 
-appimage:
+appdir:
     FROM +base-system
 
-    # Herramientas y librerías de runtime necesarias para crear el AppImage:
-    #  - linuxdeploy/appimagetool: curl, file, ca-certificates.
+    # Herramientas y librerías de runtime necesarias para ensamblar el AppDir:
+    #  - linuxdeploy: curl, file, ca-certificates.
     #  - binutils/patchelf: podar dependencias DT_NEEDED y stripear binarios.
     #  - python3: surgery de DT_FLAGS (clear BIND_NOW) para el binding lazy.
     #  - xvfb: display virtual para el smoke test de Soundtable — la ruta
@@ -376,11 +391,9 @@ appimage:
             libopencv-highgui4.5d \
             libopencv-videoio4.5d
 
-    # Descargamos linuxdeploy y appimagetool como AppImages
+    # Descargamos linuxdeploy como AppImage (appimagetool vive en +appimage).
     RUN curl -L https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage -o /usr/local/bin/linuxdeploy && \
-        chmod +x /usr/local/bin/linuxdeploy && \
-        curl -L https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage -o /usr/local/bin/appimagetool && \
-        chmod +x /usr/local/bin/appimagetool
+        chmod +x /usr/local/bin/linuxdeploy
 
     RUN mkdir -p \
         /AppDir/resources \
@@ -404,10 +417,6 @@ appimage:
 
     ENV APPIMAGE_EXTRACT_AND_RUN=1
     ENV ARCH=x86_64
-
-    # appimagetool/AppImageUpdate
-    ARG APP_VERSION
-    ARG APPIMAGE_UPDATE_INFORMATION="gh-releases-zsync|duhow|soundtable|latest|Soundtable-*-x86_64.AppImage.zsync"
 
     COPY +build/Soundtable /AppDir/usr/bin/Soundtable
     COPY +build/soundtable-tracker /AppDir/usr/bin/soundtable-tracker
@@ -544,6 +553,27 @@ appimage:
             false; \
         fi
 
+    # Exportamos el árbol AppDir completo (ya procesado y con smoke test) como
+    # artefacto local: build/AppDir arranca en el host vía AppRun sin pasar por
+    # el empaquetado.
+    SAVE ARTIFACT /AppDir AS LOCAL build/AppDir
+
+
+# Target AppImage: empaqueta el AppDir procesado por +appdir en un AppImage
+# zstd listo para publicar. Solo descarga appimagetool y genera el squashfs:
+# el ensamblado pesado (linuxdeploy, poda, cirugía, smoke test) ocurrió en
+# +appdir y se hereda íntegro por FROM.
+appimage:
+    FROM +appdir
+
+    # appimagetool como AppImage (APPIMAGE_EXTRACT_AND_RUN se hereda de +appdir).
+    RUN curl -L https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage -o /usr/local/bin/appimagetool && \
+        chmod +x /usr/local/bin/appimagetool
+
+    # appimagetool/AppImageUpdate
+    ARG APP_VERSION
+    ARG APPIMAGE_UPDATE_INFORMATION="gh-releases-zsync|duhow|soundtable|latest|Soundtable-*-x86_64.AppImage.zsync"
+
     # Exclusiones de mksquashfs (documentación de las librerías copiadas)
     RUN printf 'usr/share/doc\n' > /tmp/appimage-exclude.txt
 
@@ -566,7 +596,7 @@ test:
     COPY tests ./tests
 
     RUN --mount=type=cache,target=/root/.cache/ccache,sharing=locked \
-        --mount=type=cache,target=/opt/soundtable/build,sharing=locked \
+        --mount=type=cache,target=/opt/soundtable/build-tests,sharing=locked \
         --mount=type=cache,target=/opt/soundtable/.srcstate,sharing=locked \
         find tests -type f \
             -exec sh -c '\
@@ -579,7 +609,7 @@ test:
                         printf "%s" "$h" > "$pf"; \
                     fi; \
                 done' sh {} + && \
-        mkdir -p build && cd build && \
+        mkdir -p build-tests && cd build-tests && \
         cmake -G Ninja \
             -DCMAKE_BUILD_TYPE=Debug \
             -DSOUNDTABLE_BUILD_TESTS=ON \

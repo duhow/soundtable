@@ -2,6 +2,12 @@
 
 appdir=${APPDIR:-$(dirname -- "$0")}
 
+# Los binarios desplegados llevan RUNPATH $ORIGIN/../lib, pero los que se
+# intercambian en runtime (el binario recién compilado de +build) no: exportar
+# LD_LIBRARY_PATH hace que el árbol AppDir resuelva sus librerías a ambos,
+# tanto dentro del AppImage como ejecutado suelto en el host.
+export LD_LIBRARY_PATH="$appdir/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+
 if [ "${1-}" = "--tracker" ]; then
     shift
     exec "$appdir/usr/bin/soundtable-tracker" "$@"
